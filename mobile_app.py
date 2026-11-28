@@ -30,6 +30,7 @@ import re
 import secrets
 import time
 import zlib
+from zoneinfo import ZoneInfo
 from datetime import date, datetime, timedelta, timezone
 
 import bcrypt
@@ -2097,9 +2098,33 @@ def kpi(label, valeur, unite="m³", couleur="#2D6A4F", sous=""):
             f'<div class="v">{valeur}<small>{e(unite)}</small></div>{s}</div>')
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _version_publiee() -> dict | None:
+    """Contenu de terrain_version.json publié à côté de la page terrain (dates et nombre de billes, rien de sensible)."""
+    try:
+        base = str(st.secrets.get("terrain", {}).get("url", "") or "").split("?")[0].rstrip("/")
+        if not base:
+            return None
+        if base.endswith(".html"):
+            base = base.rsplit("/", 1)[0]
+        import urllib.request
+        with urllib.request.urlopen(base + "/terrain_version.json?t=" + str(int(time.time() // 60)), timeout=8) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return d if d.get("gen") else None
+    except Exception:
+        return None
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _age_fichier_terrain() -> float | None:
-    """Âge (en jours) du dernier fichier terrain préparé, d'après le journal ; None si jamais préparé ou journal indisponible."""
+    """Âge (en jours) des données terrain : publication automatique si elle existe, sinon dernier fichier préparé d'après le journal."""
+    pub = _version_publiee()
+    if pub:
+        try:
+            gen = datetime.fromisoformat(pub["gen"]).replace(tzinfo=ZoneInfo("Africa/Douala"))
+            return max((datetime.now(ZoneInfo("Africa/Douala")) - gen).total_seconds() / 86400, 0.0)
+        except Exception:
+            pass
     try:
         r = requete("SELECT EXTRACT(EPOCH FROM (now() - MAX(quand))) / 86400 AS j FROM public.mobile_journal "
                     "WHERE evenement = 'terrain' AND detail LIKE 'données%'")
@@ -2120,9 +2145,9 @@ def interrupteur_terrain() -> str:
         return '<span class="m4-sw off" title="Adresse terrain non configurée"><span>En ligne</span><span class="rail"><i class="kn"></i></span></span>'
     note = ""
     if vieux:
-        note = ('<div class="m4-sw-note">Fichier du téléphone périmé : préparez-en un nouveau (Chargement › Terrain).</div>'
+        note = ('<div class="m4-sw-note">Données du téléphone périmées : la mise à jour automatique est en panne, voir Chargement › Terrain.</div>'
                 if age >= terrain.VALIDITE_JOURS else
-                '<div class="m4-sw-note">Fichier du téléphone bientôt périmé : préparez-en un nouveau (Chargement › Terrain).</div>')
+                '<div class="m4-sw-note">Données du téléphone bientôt périmées : vérifiez la mise à jour automatique (Chargement › Terrain).</div>')
     return (f'<div><a class="m4-sw{" vieux" if vieux else ""}" href="{e(url)}{"&" if "?" in url else "?"}rester=1" target="_blank" rel="noopener" '
             f'title="Ouvrir le mode terrain (sans réseau)"><span>En ligne</span><span class="rail"><i class="kn"></i></span>'
             f'<span style="opacity:.8">Terrain</span></a>{note}</div>')
@@ -6333,17 +6358,76 @@ def _code_terrain() -> str:
         return ""
 
 
+def _lancer_publication_terrain() -> str | None:
+    """Demande à GitHub de relancer la publication tout de suite (workflow_dispatch). None si lancée, sinon le message d'erreur."""
+    try:
+        cfg = st.secrets.get("github", {})
+        depot, jeton = str(cfg.get("repo", "") or ""), str(cfg.get("token", "") or "")
+        flux = str(cfg.get("workflow", "terrain.yml") or "terrain.yml")
+        branche = str(cfg.get("branch", "main") or "main")
+    except Exception:
+        return "Réglage GitHub absent dans les Secrets ([github] repo, token)."
+    if not depot or not jeton:
+        return "Réglage GitHub absent dans les Secrets ([github] repo, token)."
+    import urllib.request
+    import urllib.error
+    req = urllib.request.Request(f"https://api.github.com/repos/{depot}/actions/workflows/{flux}/dispatches",
+                                 data=json.dumps({"ref": branche}).encode("utf-8"), method="POST",
+                                 headers={"Authorization": f"Bearer {jeton}", "Accept": "application/vnd.github+json",
+                                          "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            return None
+    except urllib.error.HTTPError as exc:
+        return f"GitHub a refusé la demande (code {exc.code}) : vérifiez le jeton et le nom du dépôt."
+    except Exception:
+        return "GitHub est injoignable pour le moment."
+
+
+def _etat_publication_html(pub: dict | None) -> str:
+    if not pub:
+        return ('<div class="m4-fiche-s">Aucune publication automatique trouvée à l\'adresse terrain : vérifiez le secret [terrain] url '
+                'et la tâche GitHub « Terrain — page et données ».</div>')
+    try:
+        gen = datetime.fromisoformat(pub["gen"])
+        age = (datetime.now(ZoneInfo("Africa/Douala")).replace(tzinfo=None) - gen).total_seconds() / 3600
+        fin = datetime.fromisoformat(pub["expire"])
+    except Exception:
+        return '<div class="m4-fiche-s">Publication illisible.</div>'
+    ok = age < 12
+    quand = f"il y a {int(age * 60)} min" if age < 1 else (f"il y a {int(age)} h" if age < 48 else f"il y a {int(age // 24)} j")
+    return (f'<div class="m4-rcarte"><div class="m4-rc-h"><div class="m4-rc-p" style="background:{"#2D6A4F" if ok else "#B94A44"}">'
+            f'{"✓" if ok else "!"}</div><div class="m4-rc-n"><b>Données publiées {e(quand)}</b>'
+            f'<span>{gen:%d/%m/%Y à %H:%M} · {fr(pub.get("nb", 0), 0)} billes · valables jusqu\'au {fin:%d/%m/%Y}</span></div>'
+            f'{badge("À jour" if ok else "En retard", "ok" if ok else "bad")}</div></div>')
+
+
 def _preparer_terrain():
     st.markdown('<div class="m4-sec">1 · Données pour le téléphone</div>', unsafe_allow_html=True)
+    pub = _version_publiee()
+    st.markdown(_etat_publication_html(pub), unsafe_allow_html=True)
+    st.caption("Les téléphones récupèrent ces données tout seuls dès qu'ils ont du réseau ; la publication se renouvelle toutes les 4 heures.")
+    if st.button("Actualiser maintenant", type="primary", width="stretch", icon=":material/sync:", key="tr_pub"):
+        err = _lancer_publication_terrain()
+        if err:
+            st.error(err)
+        else:
+            noter(st.session_state["utilisateur"]["id"], "terrain", "publication demandée")
+            _version_publiee.clear()
+            _age_fichier_terrain.clear()
+            st.success("Mise à jour lancée : elle est disponible sur les téléphones dans environ 2 minutes.")
+    with st.expander("Fichier manuel (secours)", icon=":material/folder_zip:"):
+        _preparer_terrain_manuel()
+
+
+def _preparer_terrain_manuel():
     code = _code_terrain()
     erreur = terrain.code_acces_valide(code) if code else "Aucun code d'accès défini : ajoutez-le dans les Secrets ([terrain] code)."
     if erreur:
         st.warning(erreur)
     else:
-        st.caption("Le fichier est chiffré avec le code d'accès défini dans les Secrets ([terrain] code). Il contient abattage, "
-                   "billonnage, inventaire et production : les mêmes données pour tous les utilisateurs du terrain.")
-    if st.button("Préparer le fichier terrain", type="primary", width="stretch", icon=":material/cloud_download:", key="tr_go",
-                 disabled=bool(erreur)):
+        st.caption("À utiliser seulement si la mise à jour automatique est en panne. Fichier chiffré avec le code d'accès des Secrets ([terrain] code).")
+    if st.button("Préparer le fichier terrain", width="stretch", icon=":material/cloud_download:", key="tr_go", disabled=bool(erreur)):
         with st.spinner("Collecte et chiffrement…"):
             try:
                 octets = _fabriquer_terrain(code)
@@ -6361,14 +6445,13 @@ def _preparer_terrain():
         st.download_button(f"Télécharger ({len(octets) / 1024 / 1024:.2f} Mo)", octets, file_name=nom,
                            mime="application/octet-stream", width="stretch", icon=":material/download:", key="tr_dl")
         bouton_partager_fichier(octets, nom, "application/octet-stream", "Mich4Track : données du mode terrain")
-        st.caption(f"Valable jusqu'au {limite:%d/%m/%Y à %H:%M}. Passé ce délai, la page terrain refuse de s'ouvrir : "
-                   "préparez-en un nouveau.")
+        st.caption(f"Valable jusqu'au {limite:%d/%m/%Y à %H:%M}.")
 
 
 def vue_terrain():
     st.markdown("Le **mode terrain** fonctionne **sans réseau** sur le téléphone : scan des billes, traçabilité, composition "
-                "des chargements (Négoce et Forêt → Rupture), pointage du parc et bordereau. Vous lui donnez ses données (fichier chiffré, valable "
-                f"**{terrain.VALIDITE_JOURS} jours**) et vous récupérez les chargements qu'il a enregistrés.")
+                "des chargements (Négoce et Forêt → Rupture), pointage du parc et bordereau. Ses données (chiffrées) se **mettent à jour toutes seules** "
+                "dès qu'il a du réseau ; vous récupérez ici les chargements qu'il a enregistrés.")
     url = str(st.secrets.get("terrain", {}).get("url", "") or "")
     if url:
         st.markdown(f'<div class="m4-fiche-s">Page terrain : <a href="{e(url)}" target="_blank">{e(url)}</a></div>', unsafe_allow_html=True)
@@ -6376,7 +6459,10 @@ def vue_terrain():
         _preparer_terrain()
     else:
         st.markdown('<div class="m4-sec">1 · Données pour le téléphone</div>', unsafe_allow_html=True)
-        st.caption("Le fichier de données du téléphone est préparé par l'administrateur, qui vous communique le code d'accès.")
+        pub = _version_publiee()
+        if pub:
+            st.markdown(_etat_publication_html(pub), unsafe_allow_html=True)
+        st.caption("Les données du téléphone se mettent à jour automatiquement ; l'administrateur vous communique le code d'accès.")
     if not est_admin() and role_actuel() not in ("parc", "tracabilite", "chantier"):
         st.caption("L'import des chargements du terrain est réservé aux profils Parc, Traçabilité et Chantier.")
         return
