@@ -3136,33 +3136,80 @@ def _choisir_mois(numeros: list):
     st.session_state["rc_mois"] = [MOIS_LIB[n - 1] for n in numeros]
 
 
+def _plage(du, au):
+    st.session_state["rc_du"], st.session_state["rc_au"] = du, au
+
+
+def _plage_rapide(code: str):
+    auj = datetime.now(FUSEAU).date()
+    if code == "7":
+        _plage(auj - timedelta(days=6), auj)
+    elif code == "30":
+        _plage(auj - timedelta(days=29), auj)
+    elif code == "mois":
+        _plage(auj.replace(day=1), auj)
+    elif code == "prec":
+        fin = auj.replace(day=1) - timedelta(days=1)
+        _plage(fin.replace(day=1), fin)
+    else:
+        _plage(auj.replace(month=1, day=1), auj)
+
+
 def _selection_recap():
-    """Année + mois choisis. Retourne (annee ou None, [numéros de mois] ou [] = tous, texte de la période)."""
+    """Période choisie : soit année + mois, soit « du … au … ».
+    Retourne (annee ou None, [numéros de mois] ou [] = tous, texte de la période, date de début ou None, date de fin ou None)."""
     auj = datetime.now(FUSEAU).date()
     annees = ["Toutes"] + [str(a) for a in range(auj.year, auj.year - 6, -1)]
     st.markdown('<div class="m4-sec">Période</div>', unsafe_allow_html=True)
-    c1, c2 = st.columns([1, 3])
-    an = c1.selectbox("Année", annees, key="rc_annee", label_visibility="collapsed")
-    st.session_state.setdefault("rc_mois", [])
-    with c2:
-        st.multiselect("Mois", MOIS_LIB, key="rc_mois", placeholder="Tous les mois — ou choisissez les mois",
-                       label_visibility="collapsed")
-    actuels = sorted(MOIS_LIB.index(m) + 1 for m in st.session_state["rc_mois"] if m in MOIS_LIB)
-    with st.container(key="rc_raccourcis"):
-        cols = st.columns(8)
-        for col, (code, mois) in zip(cols, RACCOURCIS_MOIS.items()):
-            col.button(code, key=f"rc_rac_{code}", on_click=_choisir_mois, args=(mois,), width="stretch",
-                       type="primary" if actuels == mois else "secondary",
-                       help=f"{NOMS_RACCOURCIS[code]} : " + ", ".join(MOIS_LIB[n - 1] for n in mois))
-        cols[6].button("Année", key="rc_rac_annee", on_click=_choisir_mois, args=(list(range(1, 13)),), width="stretch",
-                       type="primary" if actuels == list(range(1, 13)) else "secondary",
-                       help="Année entière : les 12 mois, chacun présenté séparément")
-        cols[7].button(":material/close:", key="rc_rac_vider", on_click=_choisir_mois, args=([],), width="stretch",
-                       help="Vider la sélection de mois")
-    st.html("<style>.st-key-rc_raccourcis button{ min-width:0 !important; padding:.25rem .1rem !important; }"
-            ".st-key-rc_raccourcis [data-testid='stHorizontalBlock']{ gap:.3rem !important; flex-wrap:nowrap !important; }"
-            ".st-key-rc_raccourcis [data-testid='stColumn']{ min-width:0 !important; }</style>")
-    return (int(an) if an != "Toutes" else None), actuels, texte_mois(actuels, an if an != "Toutes" else None)
+    with st.container(key="rc_periode"):
+        mode = seg("Mode de période", ["Année et mois", "Du … au …"], default="Année et mois", key="rc_pmode",
+                   label_visibility="collapsed") or "Année et mois"
+        du = au = None
+        if mode == "Du … au …":
+            st.session_state.setdefault("rc_du", auj.replace(day=1))
+            st.session_state.setdefault("rc_au", auj)
+            c1, c2 = st.columns(2)
+            c1.date_input("Du", key="rc_du", format="DD/MM/YYYY", max_value=auj)
+            c2.date_input("Au", key="rc_au", format="DD/MM/YYYY", max_value=auj)
+            with st.container(key="rc_rapides"):
+                cols = st.columns(5)
+                for col, (code, lib) in zip(cols, (("7", "7 jours"), ("30", "30 jours"), ("mois", "Ce mois"),
+                                                   ("prec", "Mois préc."), ("an", "Année"))):
+                    col.button(lib, key=f"rc_pl_{code}", on_click=_plage_rapide, args=(code,), width="stretch")
+            du, au = st.session_state["rc_du"], st.session_state["rc_au"]
+            if du and au and du > au:
+                du, au = au, du
+            texte = (f"Du {du:%d/%m/%Y} au {au:%d/%m/%Y}" if du != au else f"Le {du:%d/%m/%Y}") if du and au else "Toute la période"
+            annee, actuels = None, []
+        else:
+            c1, c2 = st.columns([1, 3])
+            an = c1.selectbox("Année", annees, key="rc_annee", label_visibility="collapsed")
+            st.session_state.setdefault("rc_mois", [])
+            with c2:
+                st.multiselect("Mois", MOIS_LIB, key="rc_mois", placeholder="Tous les mois — ou choisissez les mois",
+                               label_visibility="collapsed")
+            actuels = sorted(MOIS_LIB.index(m) + 1 for m in st.session_state["rc_mois"] if m in MOIS_LIB)
+            with st.container(key="rc_raccourcis"):
+                cols = st.columns(8)
+                for col, (code, mois) in zip(cols, RACCOURCIS_MOIS.items()):
+                    col.button(code, key=f"rc_rac_{code}", on_click=_choisir_mois, args=(mois,), width="stretch",
+                               type="primary" if actuels == mois else "secondary",
+                               help=f"{NOMS_RACCOURCIS[code]} : " + ", ".join(MOIS_LIB[n - 1] for n in mois))
+                cols[6].button("Année", key="rc_rac_annee", on_click=_choisir_mois, args=(list(range(1, 13)),), width="stretch",
+                               type="primary" if actuels == list(range(1, 13)) else "secondary",
+                               help="Année entière : les 12 mois, chacun présenté séparément")
+                cols[7].button(":material/close:", key="rc_rac_vider", on_click=_choisir_mois, args=([],), width="stretch",
+                               help="Vider la sélection de mois")
+            annee = int(an) if an != "Toutes" else None
+            texte = texte_mois(actuels, an if an != "Toutes" else None)
+        st.markdown(f'<div class="m4-per"><i></i><div><small>Période retenue</small><b>{e(texte)}</b></div></div>',
+                    unsafe_allow_html=True)
+    st.html("<style>.st-key-rc_raccourcis button,.st-key-rc_rapides button{ min-width:0 !important; padding:.25rem .1rem !important; }"
+            ".st-key-rc_raccourcis [data-testid='stHorizontalBlock'],.st-key-rc_rapides [data-testid='stHorizontalBlock']"
+            "{ gap:.3rem !important; flex-wrap:nowrap !important; }"
+            ".st-key-rc_raccourcis [data-testid='stColumn'],.st-key-rc_rapides [data-testid='stColumn']{ min-width:0 !important; }"
+            ".st-key-rc_rapides button p{ font-size:.72rem !important; white-space:normal !important; line-height:1.1 !important; }</style>")
+    return annee, actuels, texte, du, au
 
 
 def texte_mois(mois: list, annee) -> str:
@@ -3175,25 +3222,21 @@ def texte_mois(mois: list, annee) -> str:
     return f"{nom} {annee}" if annee else f"{nom} (toutes années)"
 
 
-def donnees_recap(etape: str, titre: list, essence: list, du, au, sites: list | None = None,
-                  annee: int | None = None, mois: list | None = None) -> tuple[list, list]:
-    """Lignes (mois, titre, essence, n, volume, *détail) de l'étape choisie, et libellés des colonnes de détail."""
+def _cond_recap(etape: str, titre: list, essence: list, du, au, sites: list | None, annee, mois):
+    """Source SQL, alias, expression de date, conditions et paramètres de l'étape (partagé par le récap et les listings)."""
     if etape == "Abattu":
-        src, al, date, cond, pre, extras, libs = "abattage a", "a", "a.date", [], [], "", []
+        src, al, date, cond = "abattage a", "a", "a.date", []
     elif etape in ("Exploité", "Billonné"):
         src, al, date = "billonnage b", "b", "b.date_billonnage"
-        cond, pre, extras, libs = ([NON_ABANDON] if etape == "Exploité" else []), [], "", []
-    elif etape == "Évacué":
-        src, al, date, extras, libs = "billonnage b", "b", DATE_EVAC, "", []
-        pre, cond = [], [SIT_EVAC, NON_ABANDON]
-    elif etape == "Exporté":
-        src, al, date, extras, libs = "billonnage b", "b", DATE_EVAC, "", []
-        pre, cond = [], [SIT_EVAC, NON_ABANDON]
+        cond = [NON_ABANDON] if etape == "Exploité" else []
+    elif etape in ("Évacué", "Exporté"):
+        src, al, date = "billonnage b", "b", DATE_EVAC
+        cond = [SIT_EVAC, NON_ABANDON]
     else:  # Usiné
         src = "billonnage b JOIN production p ON UPPER(TRIM(p.code_barre)) = UPPER(TRIM(b.code_barre))"
-        al, date, extras, libs, pre = "b", "p.date_usinage", "", [], []
+        al, date = "b", "p.date_usinage"
         cond = ["UPPER(TRIM(COALESCE(b.situation,''))) = 'PARC USINE'", NON_ABANDON]
-    params = list(pre)
+    params: list = []
     if etape == "Évacué":
         params.append(SITUATIONS_EVACUEES)
     elif etape == "Exporté":
@@ -3224,15 +3267,175 @@ def donnees_recap(etape: str, titre: list, essence: list, du, au, sites: list | 
     if mois and len(mois) < 12:
         w.append(f"EXTRACT(MONTH FROM {date}) = ANY(%s)")
         params.append([int(m) for m in mois])
+    return src, al, date, w, params
+
+
+def donnees_recap(etape: str, titre: list, essence: list, du, au, sites: list | None = None,
+                  annee: int | None = None, mois: list | None = None) -> tuple[list, list]:
+    """Lignes (mois, titre, essence, n, volume, *détail) de l'étape choisie, et libellés des colonnes de détail."""
+    src, al, date, w, params = _cond_recap(etape, titre, essence, du, au, sites, annee, mois)
+    libs: list = []
     sql = (f"SELECT date_trunc('month', {date})::date AS mois, COALESCE(TRIM({al}.titre),'') AS titre, "
-           f"COALESCE(UPPER(TRIM({al}.essence)),'') AS essence, COUNT(*) AS n, COALESCE(SUM({al}.volume),0) AS v{extras} "
+           f"COALESCE(UPPER(TRIM({al}.essence)),'') AS essence, COUNT(*) AS n, COALESCE(SUM({al}.volume),0) AS v "
            f"FROM {src}" + (" WHERE " + " AND ".join(w) if w else "") + " GROUP BY 1, 2, 3")
     lignes = q(sql, params)
     out = []
     for r in lignes:
-        det = [float(r[f"d{i + 1}"]) for i in range(len(libs))]
-        out.append((r["mois"], r["titre"] or "Sans titre", r["essence"] or "Non renseignée", int(r["n"]), float(r["v"]), *det))
+        out.append((r["mois"], r["titre"] or "Sans titre", r["essence"] or "Non renseignée", int(r["n"]), float(r["v"])))
     return out, libs
+
+
+# ----- Listings Excel (billes évacuées / exportées / usinées) : fichiers à exporter, pas d'affichage à l'écran -----------
+LISTINGS = {
+    "Évacué": ("billes évacuées", "evacuees",
+               ["DF10", "CODE BARRE", "SEQUENCE", "ESSENCE", "DGB", "DPB", "LONG.", "VOLUME", "TITRE"]),
+    "Usiné": ("billes usinées", "usinees",
+              ["DF10", "CODE BARRE", "SEQUENCE", "VOLUME", "CONTRAT", "DATE USINAGE", "TITRE"]),
+    "Exporté": ("billes exportées", "exportees",
+                ["DF10", "CODE BARRE", "SEQUENCE", "ESSENCE", "VOLUME", "DESTINATION", "DATE ÉVACUATION"]),
+}
+
+
+def _cle_nat(v) -> list:
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(v or "").upper())]
+
+
+def _contrat_txt(lot) -> str:
+    """Numéro de contrat : « D0 » ajouté devant un lot numérique ; un lot déjà préfixé (D0…, BL…) reste tel quel."""
+    t = str(lot or "").strip()
+    return "D0" + t if t.isdigit() else t
+
+
+def _destinations_export() -> dict:
+    """df10 -> destination, d'après les exports camion enregistrés (le plus récent l'emporte)."""
+    try:
+        res: dict = {}
+        for r in requete("SELECT destination, billes FROM public.mobile_exports WHERE statut <> 'Annulé' AND genre <> 'pointage' "
+                         "AND TRIM(COALESCE(destination,'')) <> '' ORDER BY cree_le"):
+            for d in (r["billes"] or []):
+                res[str(d).strip().upper()] = r["destination"].strip()
+        return res
+    except Exception:
+        return {}
+
+
+def donnees_listing(etape: str, titre: list, essence: list, du, au, sites: list | None, annee, mois) -> list[dict]:
+    """Une ligne par bille de l'étape (évacué, exporté, usiné) pour la période, avec son site."""
+    src, al, date, w, params = _cond_recap(etape, titre, essence, du, au, sites, annee, mois)
+    if etape == "Évacué":
+        cols = "b.df10, b.code_barre, b.sequence, UPPER(TRIM(b.essence)) AS essence, b.dgb, b.dpb, b.longueur, b.volume, TRIM(b.titre) AS titre"
+    elif etape == "Usiné":
+        cols = "b.df10, b.code_barre, b.sequence, b.volume, p.lot AS contrat, p.date_usinage AS date_usinage, TRIM(b.titre) AS titre"
+    else:
+        cols = f"b.df10, b.code_barre, b.sequence, UPPER(TRIM(b.essence)) AS essence, b.volume, {DATE_EVAC} AS date_evac"
+    site_sql = "COALESCE(NULLIF(UPPER(TRIM(b.site)),''),'SANS SITE')" if etape != "Exporté" else f"'{SITE_EXPORT}'"
+    lignes = q(f"SELECT {site_sql} AS site, {cols} FROM {src}" + (" WHERE " + " AND ".join(w) if w else ""), params)
+    dest = _destinations_export() if etape == "Exporté" else {}
+    for r in lignes:
+        if etape == "Usiné":
+            r["contrat"] = _contrat_txt(r.get("contrat"))
+        if etape == "Exporté":
+            r["destination"] = dest.get(str(r.get("df10") or "").strip().upper(), "")
+    lignes.sort(key=lambda r: (r["site"], _cle_nat(r.get("df10"))))
+    return lignes
+
+
+def listing_xlsx(etape: str, lignes: list[dict], periode: str, filtres: str, par: str = "") -> bytes:
+    """Classeur Excel : une feuille par site, site rappelé dans l'en-tête, colonnes dans l'ordre demandé."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    lib, _, entetes = LISTINGS[etape]
+    cles = {"Évacué": ["df10", "code_barre", "sequence", "essence", "dgb", "dpb", "longueur", "volume", "titre"],
+            "Usiné": ["df10", "code_barre", "sequence", "volume", "contrat", "date_usinage", "titre"],
+            "Exporté": ["df10", "code_barre", "sequence", "essence", "volume", "destination", "date_evac"]}[etape]
+    vert, clair = "2D6A4F", "E3EFE5"
+    fin = Side(style="thin", color="B7C4BA")
+    cadre = Border(left=fin, right=fin, top=fin, bottom=fin)
+    par_site: dict = {}
+    for r in lignes:
+        par_site.setdefault(r["site"], []).append(r)
+    wb = Workbook()
+    wb.remove(wb.active)
+    if not par_site:
+        par_site = {SITE_EXPORT if etape == "Exporté" else "SITE": []}
+    vus = set()
+    for site, lst in par_site.items():
+        nom = re.sub(r"[\\/*?:\[\]]", " ", site)[:31] or "Site"
+        while nom.upper() in vus:
+            nom = nom[:28] + "_" + str(len(vus))
+        vus.add(nom.upper())
+        ws = wb.create_sheet(nom)
+        ws.sheet_view.showGridLines = False
+        n = len(entetes)
+        ws["A1"] = f"Listing des {lib}"
+        ws["A1"].font = Font(name="Calibri", size=15, bold=True, color=vert)
+        ws["A2"] = f"Site : {site}"
+        ws["A2"].font = Font(name="Calibri", size=12, bold=True)
+        ws["A3"] = f"Période : {periode} · {filtres} · édité le {datetime.now(FUSEAU):%d/%m/%Y à %H:%M}" + (f" par {par}" if par else "")
+        ws["A3"].font = Font(name="Calibri", size=9, italic=True, color="5A6F60")
+        for j, t in enumerate(entetes, 1):
+            c = ws.cell(row=5, column=j, value=t)
+            c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor=vert)
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = cadre
+        ws.row_dimensions[5].height = 24
+        tot_v = 0.0
+        for i, r in enumerate(lst, 6):
+            for j, k in enumerate(cles, 1):
+                v = r.get(k)
+                if k in ("volume", "dgb", "dpb", "longueur") and v is not None:
+                    try:
+                        v = float(v)
+                    except (TypeError, ValueError):
+                        pass
+                if k in ("date_usinage", "date_evac") and v is not None and hasattr(v, "year"):
+                    pass
+                c = ws.cell(row=i, column=j, value=v if v not in ("",) else None)
+                c.border = cadre
+                c.font = Font(name="Calibri", size=10)
+                if k == "volume":
+                    c.number_format = "0.000"
+                    c.alignment = Alignment(horizontal="right")
+                elif k == "longueur":
+                    c.number_format = "0.0"
+                elif k in ("dgb", "dpb"):
+                    c.number_format = "0.##"
+                elif k in ("date_usinage", "date_evac"):
+                    c.number_format = "DD/MM/YYYY"
+                    c.alignment = Alignment(horizontal="center")
+                elif k in ("df10", "code_barre", "sequence"):
+                    c.number_format = "@"
+                if i % 2 == 1:
+                    c.fill = PatternFill("solid", fgColor="F6FAF6")
+            tot_v += float(r.get("volume") or 0)
+        fin_l = 6 + len(lst)
+        ws.cell(row=fin_l, column=1, value=f"TOTAL · {len(lst)} bille(s)")
+        vol_col = cles.index("volume") + 1
+        ws.cell(row=fin_l, column=vol_col, value=round(tot_v, 3)).number_format = "0.000"
+        for j in range(1, n + 1):
+            c = ws.cell(row=fin_l, column=j)
+            c.font = Font(name="Calibri", size=10, bold=True, color=vert)
+            c.fill = PatternFill("solid", fgColor=clair)
+            c.border = cadre
+        for j, k in enumerate(cles, 1):
+            ws.column_dimensions[get_column_letter(j)].width = {"df10": 14, "code_barre": 18, "sequence": 16, "essence": 14, "titre": 14,
+                                                                "destination": 24, "contrat": 12, "date_usinage": 14, "date_evac": 15}.get(k, 10)
+        ws.freeze_panes = "A6"
+        ws.auto_filter.ref = f"A5:{get_column_letter(n)}{max(fin_l - 1, 6)}"
+        ws.page_setup.orientation = "portrait"
+        ws.page_setup.fitToWidth = 1
+        ws.print_title_rows = "5:5"
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+@st.cache_data(ttl=90, show_spinner=False)
+def _listing_prepare(etape, titre, essence, du, au, sites, annee, mois, periode, filtres, par):
+    lignes = donnees_listing(etape, list(titre), list(essence), du, au, list(sites), annee, list(mois))
+    return (listing_xlsx(etape, lignes, periode, filtres, par) if lignes else b""), len(lignes)
 
 
 def structure_recap(lignes: list, decoupe: str) -> list:
@@ -3325,8 +3528,7 @@ def vue_recap(titre: list, essence: list):
     st.html("<style>.st-key-rc_etape button{ min-width:0 !important; padding-left:.25rem !important; padding-right:.25rem !important; }"
             ".st-key-rc_etape button p{ white-space:normal !important; text-align:center; line-height:1.15 !important; }</style>")
     etape = seg("Étape", ETAPES_RECAP, default="Exploité", key="rc_etape", label_visibility="collapsed") or "Exploité"
-    annee, mois, txt_periode = _selection_recap()
-    du = au = None
+    annee, mois, txt_periode, du, au = _selection_recap()
     decoupe = "Par mois"      # le récapitulatif est toujours présenté mois par mois
     st.caption(AIDE_RECAP[etape] + " · " + txt_periode + ".")
     try:
@@ -3355,6 +3557,24 @@ def vue_recap(titre: list, essence: list):
             for x in es:
                 plat.append({"Période": periode, "Titre": t, "Essence": x[0], lib_n: x[1], "Volume (m³)": x[2],
                              **{l: v for l, v in zip(libs, x[3:])}})
+    if etape in LISTINGS:
+        lib_l, code_l, _ = LISTINGS[etape]
+        filtres_l = " · ".join(x for x in (("Titre : " + ", ".join(titre)) if titre else "Tous titres",
+                                           ("Essence : " + ", ".join(essence)) if essence else "Toutes essences") if x)
+        st.markdown('<div class="m4-sec">Listing Excel</div>', unsafe_allow_html=True)
+        try:
+            xl, nb_l = _listing_prepare(etape, tuple(titre), tuple(essence), du, au, tuple(sites), annee, tuple(mois), txt_periode,
+                                        filtres_l, st.session_state.get("utilisateur", {}).get("nom", ""))
+            if nb_l:
+                st.download_button(f"Télécharger le listing des {lib_l} ({nb_l}) · Excel", xl,
+                                   file_name=f"listing_{code_l}_{datetime.now(FUSEAU):%Y%m%d}.xlsx",
+                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary",
+                                   width="stretch", icon=":material/table_view:", key="dl_recap_listing")
+                st.caption("Une feuille par site, le site est rappelé en en-tête. Fichier à exporter : le détail ne s'affiche pas ici.")
+            else:
+                st.caption("Aucune bille à lister pour cette période.")
+        except Exception as exc:
+            st.warning(f"Listing indisponible : {exc}")
     if recap_pdf is not None:
         st.markdown('<div class="m4-sec">Document PDF</div>', unsafe_allow_html=True)
         mise = seg("Mise en page", ["Auto", "Portrait", "Paysage"], default="Auto", key="rc_pdf_ori",
@@ -4578,6 +4798,84 @@ JS_RECH_AUTO = r"""<script>
 })();
 </script>"""
 
+
+CSS_PERIODE = """
+<style>
+.st-key-rc_periode{ background:var(--surface); border:1px solid var(--border); border-radius:22px; padding:.8rem .8rem .7rem !important;
+  box-shadow:0 1px 2px rgba(0,0,0,.05), 0 12px 32px rgba(0,0,0,.10); gap:.6rem !important; position:relative; overflow:hidden; }
+.st-key-rc_periode::before{ content:""; position:absolute; right:-60px; top:-70px; width:190px; height:190px; border-radius:50%;
+  background:radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%); pointer-events:none; }
+.st-key-rc_periode [data-testid="stSegmentedControl"] button{ border-radius:99px !important; font-weight:700 !important; }
+.st-key-rc_periode [data-testid="stDateInput"] label p{ font-size:.7rem !important; font-weight:800 !important; letter-spacing:.08em; text-transform:uppercase; color:var(--muted) !important; }
+.st-key-rc_periode [data-testid="stDateInput"] input{ font-weight:700 !important; font-size:1rem !important; }
+.st-key-rc_periode [data-testid="stDateInputField"], .st-key-rc_periode [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+.st-key-rc_periode [data-testid="stMultiSelect"] div[data-baseweb="select"] > div{ border-radius:16px !important; border-color:transparent !important; background:var(--soft) !important; min-height:46px; }
+.st-key-rc_raccourcis button, .st-key-rc_rapides button{ border-radius:99px !important; border:1px solid transparent !important; background:var(--soft) !important;
+  font-weight:700 !important; transition:transform .15s, background .2s !important; }
+.st-key-rc_raccourcis button:active, .st-key-rc_rapides button:active{ transform:scale(.94); }
+.st-key-rc_raccourcis button[kind="primary"]{ background:linear-gradient(135deg,var(--deep),var(--accent)) !important; color:#fff !important; box-shadow:0 6px 16px rgba(47,125,87,.35); }
+.m4-per{ display:flex; align-items:center; gap:.7rem; padding:.55rem .8rem; border-radius:16px;
+  background:linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, var(--surface)), var(--surface)); border:1px dashed var(--border); }
+.m4-per i{ flex:0 0 28px; height:28px; background:no-repeat center/contain url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232F7D57' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='3'/%3E%3Cpath d='M3 10h18M8 3v4M16 3v4'/%3E%3C/svg%3E"); }
+.st-key-rc_periode [data-testid="stHorizontalBlock"]{ flex-wrap:nowrap !important; gap:.5rem !important; }
+.st-key-rc_periode [data-testid="stColumn"]{ min-width:0 !important; }
+.st-key-rc_periode [data-testid="stSegmentedControl"] button[aria-checked="true"], .st-key-rc_periode [data-testid="stSegmentedControl"] button[aria-checked="true"] *{ color:#fff !important; }
+.m4-per small{ display:block; font-size:.64rem; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); }
+.m4-per b{ font-size:1rem; color:var(--text); }
+</style>
+"""
+
+
+
+CSS_CHARGEMENT = """
+<style>
+/* sélecteur du type de chargement : barre en verre */
+.st-key-ch_mode{ background:color-mix(in srgb, var(--surface) 82%, transparent); border:1px solid var(--border); border-radius:99px; padding:.25rem;
+  box-shadow:0 1px 2px rgba(0,0,0,.05), 0 10px 28px rgba(0,0,0,.10); backdrop-filter:blur(12px); }
+.st-key-ch_mode button{ border-radius:99px !important; border:0 !important; background:transparent !important; font-weight:700 !important; min-width:0 !important;
+  padding-left:.3rem !important; padding-right:.3rem !important; transition:background .25s, color .25s, transform .15s !important; }
+.st-key-ch_mode button p{ white-space:nowrap !important; word-break:keep-all !important; overflow-wrap:normal !important; line-height:1.1 !important; text-align:center; font-size:.72rem !important; letter-spacing:-.01em; }
+.st-key-ch_mode button:active{ transform:scale(.94); }
+.st-key-ch_mode button[aria-checked="true"], .st-key-ch_mode button[aria-pressed="true"], .st-key-ch_mode button[kind="segmented_controlActive"]{
+  background:linear-gradient(135deg,var(--deep),var(--accent)) !important; color:#fff !important; box-shadow:0 6px 16px rgba(47,125,87,.35); }
+.st-key-ch_mode button[aria-checked="true"] *, .st-key-ch_mode button[aria-pressed="true"] *, .st-key-ch_mode button[kind="segmented_controlActive"] *{ color:#fff !important; }
+/* étapes numérotées */
+.m4-sec.m4-step{ display:flex; align-items:center; gap:.6rem; text-transform:none; letter-spacing:0; font-size:1.02rem; font-weight:800; color:var(--text); margin:1.2rem 0 .5rem; }
+.m4-sec.m4-step::before{ content:attr(data-n); flex:0 0 30px; height:30px; border-radius:11px; display:flex; align-items:center; justify-content:center; font-size:.9rem; color:#fff;
+  background:linear-gradient(135deg,var(--deep),var(--accent2)); box-shadow:0 6px 14px rgba(47,125,87,.35); }
+.m4-sec.m4-step::after{ content:""; flex:1; height:2px; border-radius:2px; background:linear-gradient(90deg,var(--border),transparent); order:5; }
+.m4-sec.m4-step span{ font-size:.74rem; font-weight:600; color:var(--muted); order:4; }
+/* zone de saisie des codes */
+.st-key-ch_coll textarea{ border-radius:18px !important; background:var(--soft) !important; border:1.5px solid transparent !important; font-size:1rem !important; padding:.8rem 1rem !important; }
+.st-key-ch_coll [data-baseweb="textarea"], .st-key-ch_coll [data-testid="stTextAreaRootElement"]{ border-radius:18px !important; border-color:transparent !important; background:var(--soft) !important; }
+.st-key-ch_coll [data-baseweb="textarea"]:focus-within, .st-key-ch_coll [data-testid="stTextAreaRootElement"]:focus-within{
+  border-color:var(--accent2) !important; box-shadow:0 0 0 4px color-mix(in srgb, var(--accent2) 22%, transparent); }
+/* bandeau : jauge du camion */
+.m4-chh{ border-radius:22px; padding:.9rem 1.05rem; color:#fff; margin:.5rem 0 .7rem; background:linear-gradient(135deg,#17402F,#2F7D57 70%,#3A9166);
+  box-shadow:0 12px 28px rgba(31,77,58,.30); animation:m4-entre .45s cubic-bezier(.2,.8,.2,1) both; }
+.m4-chh.proche{ background:linear-gradient(135deg,#7A4A12,#C77A22 70%,#E2A24A); box-shadow:0 12px 28px rgba(181,101,29,.32); }
+.m4-chh.plein{ background:linear-gradient(135deg,#7E2E2A,#B94A44 70%,#DA7A72); box-shadow:0 12px 28px rgba(185,74,68,.32); }
+.m4-chh-t{ display:flex; justify-content:space-between; align-items:flex-end; }
+.m4-chh small{ display:block; font-size:.64rem; font-weight:800; letter-spacing:.09em; text-transform:uppercase; opacity:.8; }
+.m4-chh b{ font-size:1.9rem; line-height:1.05; font-weight:800; }
+.m4-chh b span{ font-size:.9rem; font-weight:600; opacity:.8; }
+.m4-chh .r{ text-align:right; }
+.m4-chh-j{ height:8px; border-radius:99px; background:rgba(255,255,255,.22); margin-top:.7rem; overflow:hidden; }
+.m4-chh-j i{ display:block; height:100%; border-radius:99px; background:#fff; box-shadow:0 0 12px rgba(255,255,255,.7); transition:width .6s cubic-bezier(.2,.8,.2,1); }
+/* cartes des billes */
+.m4-chbs{ display:flex; flex-direction:column; gap:.45rem; }
+.m4-chb{ display:flex; align-items:center; gap:.7rem; background:var(--surface); border:1px solid var(--border); border-radius:18px; padding:.6rem .75rem;
+  box-shadow:0 1px 2px rgba(0,0,0,.04), 0 6px 18px rgba(0,0,0,.06); animation:m4-entre .4s cubic-bezier(.2,.8,.2,1) var(--d,0ms) both; }
+.m4-chb .n{ flex:0 0 28px; height:28px; border-radius:50%; background:var(--soft); color:var(--accent); font-weight:800; font-size:.78rem; display:flex; align-items:center; justify-content:center; }
+.m4-chb .c{ flex:1; min-width:0; } .m4-chb .c > b{ font-size:1.02rem; color:var(--text); }
+.m4-chb .s{ font-size:.74rem; color:var(--muted); margin-top:.1rem; display:flex; align-items:center; gap:.4rem; flex-wrap:wrap; }
+.m4-chb .es{ --k:var(--accent2); display:inline-flex; align-items:center; height:20px; padding:0 .55rem; border-radius:99px; font-size:.66rem; font-weight:800; letter-spacing:.03em;
+  background:color-mix(in srgb, var(--k) 16%, var(--surface)); color:color-mix(in srgb, var(--k) 70%, var(--text)); border:1px solid color-mix(in srgb, var(--k) 32%, transparent); }
+.m4-chb .v{ text-align:right; } .m4-chb .v b{ font-size:1.12rem; color:var(--text); display:block; line-height:1; } .m4-chb .v span{ font-size:.66rem; color:var(--muted); font-weight:700; }
+</style>
+"""
+
+
 CSS_RESULTATS = """
 <style>
 @keyframes m4-entre{ from{ opacity:0; transform:translateY(12px); } to{ opacity:1; transform:none; } }
@@ -5263,6 +5561,32 @@ def csv_lv(billes: list[dict]) -> bytes:
     return ("\r\n".join(lignes) + "\r\n").encode("utf-8")
 
 
+def chg_hero_html(n: int, volume: float, limite: int) -> str:
+    """Bandeau du chargement : billes retenues sur la limite du camion (jauge) et volume."""
+    pct = min(100.0, n / limite * 100) if limite else 0
+    cls = " plein" if n >= limite else (" proche" if n >= limite * 0.8 else "")
+    return (f'<div class="m4-chh{cls}"><div class="m4-chh-t"><div><small>Billes retenues</small><b>{n}<span> / {limite}</span></b></div>'
+            f'<div class="r"><small>Volume</small><b>{fr(volume)}<span> m³</span></b></div></div>'
+            f'<div class="m4-chh-j"><i style="width:{max(pct, 3):.1f}%"></i></div></div>')
+
+
+def chg_cartes_html(billes: list[dict]) -> str:
+    """Une carte par bille (rang, DF10, essence colorée, dimensions, volume) à la place du tableau serré."""
+    cartes = []
+    for i, b in enumerate(billes, 1):
+        dims = " · ".join(x for x in (
+            f"DGB {chargement._dim(b['dgb'])}" if b.get("dgb") not in (None, "") else "",
+            f"DPB {chargement._dim(b['dpb'])}" if b.get("dpb") not in (None, "") else "",
+            f"{fr(b['longueur'], 2)} m" if b.get("longueur") is not None else "") if x)
+        ess = b.get("essence") or "—"
+        cartes.append(
+            f'<div class="m4-chb" style="--d:{min(i, 12) * 40}ms"><span class="n">{i}</span>'
+            f'<div class="c"><b>{e(b["df10"])}</b><div class="s"><span class="es" style="--k:{couleur_essence(ess)}">{e(ess)}</span>'
+            f'{e(b.get("titre") or "")}</div><div class="s">{e(b.get("sequence") or "")}{" · " if b.get("sequence") and dims else ""}{e(dims)}</div></div>'
+            f'<div class="v"><b>{fr(b["volume"])}</b><span>m³</span></div></div>')
+    return '<div class="m4-chbs">' + "".join(cartes) + '</div>'
+
+
 def vue_chargement_camion():
     st.markdown("Composez un chargement (**15 billes au plus**) : vous obtenez un bordereau **PDF d'une page** et un "
                 "**CSV** pour traitement. Rien n'est modifié dans la base.")
@@ -5275,7 +5599,7 @@ def vue_chargement_camion():
         par_cle[b["df10"].upper()] = b
         if b["code_barre"]:
             par_cle.setdefault(b["code_barre"].upper(), b)
-    st.markdown(f'<div class="m4-sec" style="margin-top:.6rem">1 · Billes <span style="text-transform:none;letter-spacing:0">'
+    st.markdown(f'<div class="m4-sec m4-step" data-n="1">Billes <span style="text-transform:none;letter-spacing:0">'
                 f'({len(dispo)} disponibles au parc)</span></div>', unsafe_allow_html=True)
     widget_scan_codebarre("ch_coll", "cam_ch_neg")
     collees = st.text_area("Saisissez ou collez les DF10 / codes-barres (un par ligne ou séparés par un espace)",
@@ -5305,17 +5629,8 @@ def vue_chargement_camion():
         billes = []
     if billes:
         total = sum(float(b["volume"]) for b in billes)
-        lignes_html = "".join(
-            f'<tr><td>{i}</td><td><b>{e(b["df10"])}</b></td><td>{e(b["sequence"] or "")}</td><td>{e(b["essence"] or "—")}</td>'
-            f'<td>{e(chargement._dim(b["dgb"]))}</td><td>{e(chargement._dim(b["dpb"]))}</td>'
-            f'<td>{"" if b["longueur"] is None else fr(b["longueur"], 2)}</td>'
-            f'<td><b>{fr(b["volume"])}</b></td><td>{e(b["titre"] or "")}</td></tr>' for i, b in enumerate(billes, 1))
-        st.markdown('<style>.m4-chg th,.m4-chg td{padding:.42rem .2rem !important;font-size:.64rem !important;letter-spacing:0 !important;white-space:nowrap}</style><div class="m4-sec">Billes retenues — vérifiez</div><div class="m4-mx-wrap"><table class="m4-mx m4-chg"><thead><tr>'
-                    '<th>N°</th><th>DF10</th><th>Séquence</th><th>Essence</th><th>DGB</th><th>DPB</th><th>Long.</th><th>m³</th><th>Titre</th></tr></thead>'
-                    f'<tbody>{lignes_html}</tbody></table></div>', unsafe_allow_html=True)
-        st.markdown('<div class="m4-kpis">' + kpi("Billes", str(len(billes)), "", "#2D6A4F")
-                    + kpi("Volume", fr(total), "m³", "#52B788") + '</div>', unsafe_allow_html=True)
-    st.markdown('<div class="m4-sec">2 · Transport</div>', unsafe_allow_html=True)
+        st.markdown(chg_hero_html(len(billes), total, MAX_BILLES_CHARGEMENT) + chg_cartes_html(billes), unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="2">Transport</div>', unsafe_allow_html=True)
     chauffeur = (st.selectbox("Chauffeur *", valeurs_transport("chauffeur"), key="ch_chauf", index=None, accept_new_options=True,
                               placeholder="Tapez quelques lettres (ex. Serge) : les chauffeurs connus sont proposés") or "").strip()
     tel = st.text_input("Téléphone du chauffeur", key="ch_tel", max_chars=30)
@@ -5326,7 +5641,7 @@ def vue_chargement_camion():
     jour = st.date_input("Date d'évacuation", value=datetime.now(FUSEAU).date(), key="ch_date", format="DD/MM/YYYY")
     obs = st.text_input("Observation", key="ch_obs", max_chars=120)
     manque = [n for n, v in (("chauffeur", chauffeur), ("camion", camion), ("destination", destination)) if not v.strip()]
-    st.markdown('<div class="m4-sec">3 · Documents</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="3">Documents</div>', unsafe_allow_html=True)
     if not billes or manque:
         st.caption("Sélectionnez au moins une bille et renseignez " + (", ".join(manque) if manque else "le transport") + "."
                    if billes or manque else "Sélectionnez au moins une bille.")
@@ -5477,7 +5792,7 @@ def vue_lot_usine():
     ess_choisie = st.selectbox("Essence du contrat", choix_ess, index=choix_ess.index(ess_mem) if ess_mem in choix_ess else 0,
                                key=f"lot_ess_{mode}_{ess_mem}_{contrat if mode == 'Continuer' else ''}")
     ess_fixe = "" if ess_choisie == AUTO else ess_choisie
-    st.markdown('<div class="m4-sec" style="margin-top:.6rem">1 · Liste de la feuille</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="1">Liste de la feuille</div>', unsafe_allow_html=True)
     texte = st.text_area("Une bille par ligne (DF10, séquence ou code-barres)", key="lot_txt", height=280,
                          placeholder="53629/10/1\n1230296-00813\n53629/10/3  1230296-00815\n…")
     prefixe = st.text_input("N° de lot par défaut (facultatif)", value=pref_mem, key=f"lot_pref_{mode}", max_chars=20,
@@ -5547,13 +5862,13 @@ def vue_lot_usine():
     exportees = [b for b in billes if not (exclure and chargement.alerte_parc(b))]
     total = sum(float(b["volume"]) for b in exportees)
     tt = chargement.totaux_titre_essence(exportees)
-    st.markdown('<div class="m4-sec">2 · Contrôle par titre et essence</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="2">Contrôle par titre et essence</div>', unsafe_allow_html=True)
     st.markdown(_table_html(["Titre", "Essence", "Billes", "m³"], [[e(t), e(es), str(nb), f"<b>{fr(v)}</b>"] for t, es, nb, v in tt]
                             + [["<b>Total</b>", "", f"<b>{len(exportees)}</b>", f"<b>{fr(total)}</b>"]]), unsafe_allow_html=True)
     if lots:
         st.caption(f"Cumul du contrat avec ce lot : {sum(l['n'] for l in lots) + len(exportees)} billes · "
                    f"{fr(sum(l['volume'] for l in lots) + total)} m³.")
-    st.markdown('<div class="m4-sec">3 · Export</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="3">Export</div>', unsafe_allow_html=True)
     if not contrat:
         st.caption("Indiquez le nom du contrat pour exporter.")
         return
@@ -6033,7 +6348,7 @@ def vue_chargement_foret():
         st.markdown(f'<div class="m4-draft-banner"><span>💾 Brouillon en cours : {len(sel)} bille(s) mémorisée(s)</span>'
                     f'<span>{fr(vol_draft)} m³</span></div>', unsafe_allow_html=True)
 
-    st.markdown(f'<div class="m4-sec" style="margin-top:.6rem">1 · Billes <span style="text-transform:none;letter-spacing:0">'
+    st.markdown(f'<div class="m4-sec m4-step" data-n="1">Billes <span style="text-transform:none;letter-spacing:0">'
                 f'({len(dispo_t)} disponibles au Parc Forêt{"" if f_titre == "Tous" else " · titre " + e(f_titre)})</span></div>', unsafe_allow_html=True)
     mode = seg("Sélection", ["Stock", "LV Forêt"], default="Stock", key="fo_mode", label_visibility="collapsed")
     if mode == "LV Forêt":
@@ -6136,7 +6451,7 @@ def vue_chargement_foret():
             st.warning(f"{sans_cb} bille(s) sans code barre : absente(s) de la LV et du fichier des chargements "
                        "(l'app ne pourra pas les traiter).")
 
-    st.markdown('<div class="m4-sec">2 · Transport</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="2">Transport</div>', unsafe_allow_html=True)
     lv_nom = st.text_input("N° LV (nom d'enregistrement) *", key="fo_lv_nom", max_chars=60, placeholder="Ex. LV-2026-0123",
                            help="Ce nom devient le N° LV des billes dans l'app, et le nom des fichiers.").strip()
     chauffeur = (st.selectbox("Chauffeur *", valeurs_transport("chauffeur"), key="fo_chauf", index=None, accept_new_options=True,
@@ -6156,7 +6471,7 @@ def vue_chargement_foret():
     obs = st.text_input("Observation", key="fo_obs", max_chars=120)
     manque = [n for n, v in (("N° LV", lv_nom), ("chauffeur", chauffeur), ("camion", camion), ("site de destination", site))
               if not v.strip()]
-    st.markdown('<div class="m4-sec">3 · Documents</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="3">Documents</div>', unsafe_allow_html=True)
     if not billes or manque:
         st.caption("Ajoutez au moins une bille et renseignez " + (", ".join(manque) if manque else "le transport") + "."
                    if billes or manque else "Ajoutez au moins une bille.")
@@ -6224,7 +6539,7 @@ def _vider_controle():
 def vue_controle_lv():
     st.markdown("Vérifiez ce qui est **réellement chargé** : scannez le LV, puis les billes sur le camion. "
                 "L'écran signale les billes **manquantes** et celles **en trop**. Rien n'est modifié dans la base.")
-    st.markdown('<div class="m4-sec" style="margin-top:.6rem">1 · LV à contrôler</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="1">LV à contrôler</div>', unsafe_allow_html=True)
     widget_scan_codebarre("ctl_lv", "cam_ctl_lv")
     st.text_area("N° LV ou code barre LV", key="ctl_lv", height=68, placeholder="Ex. 2177766")
     jl = _jetons(st.session_state.get("ctl_lv", ""))
@@ -6240,7 +6555,7 @@ def vue_controle_lv():
     v_att = sum(float(r["volume"] or 0) for r in attendues)
     st.markdown(f'<div class="m4-fiche-t"><b>LV N° {e(num)}</b>{badge(str(len(attendues)) + " bille(s) attendue(s)", "neutral")}</div>'
                 f'<div class="m4-fiche-s">{e(camions)}{" · " if camions else ""}{fr(v_att)} m³</div>', unsafe_allow_html=True)
-    st.markdown('<div class="m4-sec">2 · Billes sur le camion</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="2">Billes sur le camion</div>', unsafe_allow_html=True)
     widget_scan_codebarre("ctl_scan", "cam_ctl_bil")
     st.text_area("Billes scannées (DF10 ou code barre)", key="ctl_scan", height=110, placeholder="Scannez les billes une à une, ou collez la liste")
     st.button("Tout effacer", key="ctl_vider", on_click=_vider_controle, icon=":material/delete_sweep:", width="stretch")
@@ -6403,7 +6718,7 @@ def _etat_publication_html(pub: dict | None) -> str:
 
 
 def _preparer_terrain():
-    st.markdown('<div class="m4-sec">1 · Données pour le téléphone</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-sec m4-step" data-n="1">Données pour le téléphone</div>', unsafe_allow_html=True)
     pub = _version_publiee()
     st.markdown(_etat_publication_html(pub), unsafe_allow_html=True)
     st.caption("Les téléphones récupèrent ces données tout seuls dès qu'ils ont du réseau ; la publication se renouvelle toutes les 4 heures.")
@@ -6458,7 +6773,7 @@ def vue_terrain():
     if est_admin():
         _preparer_terrain()
     else:
-        st.markdown('<div class="m4-sec">1 · Données pour le téléphone</div>', unsafe_allow_html=True)
+        st.markdown('<div class="m4-sec m4-step" data-n="1">Données pour le téléphone</div>', unsafe_allow_html=True)
         pub = _version_publiee()
         if pub:
             st.markdown(_etat_publication_html(pub), unsafe_allow_html=True)
@@ -7689,7 +8004,7 @@ def main():
     if "_prefs_ok" not in st.session_state:
         charger_preferences(st.session_state["utilisateur"]["id"])
     st.markdown(CSS.replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
-                + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + css_apparence() + CSS_PC, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
+                + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + CSS_PERIODE + CSS_CHARGEMENT + css_apparence() + CSS_PC, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
     try:
         n_alertes = sum(1 for a in charger_alertes([], []) if a["niveau"] == "rouge") if droits()["alertes"] else 0
     except Exception:
