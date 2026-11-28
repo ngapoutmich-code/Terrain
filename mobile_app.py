@@ -4787,7 +4787,7 @@ def carte_chargement(ref: str) -> bool:
 
 CSS_RECHERCHE = """
 <style>
-@keyframes m4-pulse{ 0%{ box-shadow:0 0 0 0 rgba(64,145,108,.55), 0 8px 18px rgba(45,106,79,.4); } 100%{ box-shadow:0 0 0 14px rgba(64,145,108,0), 0 8px 18px rgba(45,106,79,.4); } }
+@keyframes m4-pulse{ 0%{ box-shadow:0 0 0 0 rgba(64,145,108,.5), 0 4px 10px rgba(45,106,79,.35); } 100%{ box-shadow:0 0 0 8px rgba(64,145,108,0), 0 4px 10px rgba(45,106,79,.35); } }
 @keyframes m4-lueur{ 0%{ background-position:-300px 0; } 100%{ background-position:300px 0; } }
 .st-key-rech_barre{ position:relative; display:flex; flex-direction:column-reverse; gap:0 !important; margin:.1rem 0 .4rem; }
 .st-key-rech_barre [data-testid="stElementContainer"], .st-key-rech_barre [data-testid="stTextArea"], .st-key-rech_barre [data-testid="stTextArea"] > div{ position:static !important; overflow:visible !important; }
@@ -4807,7 +4807,7 @@ CSS_RECHERCHE = """
 /* bouton scanner : pastille ronde qui pulse, à droite de la pilule (le composant de scan reste l'expander d'origine) */
 .st-key-rech_barre [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; border-radius:0 !important; overflow:visible; }
 .st-key-rech_barre [data-testid="stExpander"] details{ border:0 !important; position:static; }
-.st-key-rech_barre [data-testid="stExpander"] summary{ position:absolute !important; top:7px; right:8px; width:44px; height:44px; padding:0 !important; border-radius:50% !important;
+.st-key-rech_barre [data-testid="stExpander"] summary{ position:absolute !important; top:7px; right:7px; width:44px; height:44px; padding:0 !important; border-radius:50% !important;
   background:linear-gradient(135deg,#2D6A4F,#52B788) !important; z-index:5; list-style:none; cursor:pointer; animation:m4-pulse 1.9s ease-out infinite;
   background-image:url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16'/%3E%3C/svg%3E"), linear-gradient(135deg,#2D6A4F,#52B788) !important;
   background-repeat:no-repeat !important; background-position:center !important; background-size:23px, 100% !important; transition:transform .15s; }
@@ -4929,19 +4929,19 @@ CSS_CHARGEMENT = """
 
 CSS_SCANBOX = """
 <style>
-[class*="st-key-scanbox_"] [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] details{ border:0 !important; background:transparent !important; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] summary{ position:relative; overflow:hidden; border-radius:99px !important; padding:.85rem 1.1rem !important; min-height:58px;
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] details{ border:0 !important; background:transparent !important; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] summary{ position:relative; overflow:hidden; border-radius:99px !important; padding:.85rem 1.1rem !important; min-height:58px;
   background:linear-gradient(135deg,#1F4D3A,#2F7D57 60%,#3A9166) !important; color:#fff !important; font-weight:800 !important;
   box-shadow:0 10px 24px rgba(47,125,87,.36); transition:transform .15s, box-shadow .2s; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] summary *{ color:#fff !important; fill:#fff !important; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] summary p{ font-size:1.02rem !important; letter-spacing:.01em; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] summary:active{ transform:scale(.97); }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] summary::before{ content:""; position:absolute; inset:0; width:45%; background:linear-gradient(100deg,transparent,rgba(255,255,255,.28),transparent);
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] summary *{ color:#fff !important; fill:#fff !important; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] summary p{ font-size:1.02rem !important; letter-spacing:.01em; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] summary:active{ transform:scale(.97); }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] summary::before{ content:""; position:absolute; inset:0; width:45%; background:linear-gradient(100deg,transparent,rgba(255,255,255,.28),transparent);
   transform:translateX(-120%); animation:m4-lueur 3.8s ease-in-out infinite; pointer-events:none; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] summary [data-testid="stIconMaterial"]{ background:rgba(255,255,255,.18); border-radius:50%; padding:.28rem; font-size:1.5rem !important; }
-[class*="st-key-scanbox_"] [data-testid="stExpander"] details[open] summary{ border-radius:24px 24px 18px 18px !important; }
-[class*="st-key-scanbox_"] [data-testid="stExpanderDetails"]{ padding:.7rem .1rem 0 !important; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] summary [data-testid="stIconMaterial"]{ background:rgba(255,255,255,.18); border-radius:50%; padding:.28rem; font-size:1.5rem !important; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpander"] details[open] summary{ border-radius:24px 24px 18px 18px !important; }
+[class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) [data-testid="stExpanderDetails"]{ padding:.7rem .1rem 0 !important; }
 
 .m4-install{ margin:.5rem 0 .6rem; padding:.7rem .85rem; border-radius:18px; background:linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--surface)), var(--surface));
   border:1px dashed var(--border); }
@@ -4950,7 +4950,7 @@ CSS_SCANBOX = """
 .m4-install-b{ margin-top:.55rem; width:100%; border:0; border-radius:99px; padding:.7rem 1rem; font:inherit; font-weight:800; color:#fff; cursor:pointer;
   background:linear-gradient(135deg,#1F4D3A,#2F7D57 60%,#3A9166); box-shadow:0 8px 20px rgba(47,125,87,.32); }
 @keyframes m4-lueur{ 0%,55%{ transform:translateX(-120%); } 100%{ transform:translateX(320%); } }
-@media (prefers-reduced-motion:reduce){ [class*="st-key-scanbox_"] summary::before{ animation:none; } }
+@media (prefers-reduced-motion:reduce){ [class*="st-key-scanbox_"]:not([class*="st-key-scanbox_cam_rech"]) summary::before{ animation:none; } }
 @media (display-mode: standalone){ .stApp{ padding-top:env(safe-area-inset-top); } [data-testid="stToolbar"], [data-testid="stDecoration"]{ display:none !important; } }
 </style>
 """
