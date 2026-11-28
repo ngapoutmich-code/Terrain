@@ -40,6 +40,11 @@ import psycopg2.pool
 import streamlit as st
 
 import carte_abattage
+import alima_mobile   # ALIMA : assistant en langage naturel (texte ou voix)
+try:
+    import recap_pdf      # PDF A4 du Récap (modèle C, logo STBK)
+except Exception:       # module absent : le bouton PDF est simplement masqué
+    recap_pdf = None
 import chargement
 import chargement_foret
 import rapport_chantier
@@ -53,6 +58,13 @@ st.set_page_config(page_title="Mich4Track", page_icon="🌲", layout="wide",
                    initial_sidebar_state="collapsed")
 
 SITUATIONS_EVACUEES = ["PARC DE RUPTURE", "PARC USINE", "EN NÉGOCE", "EN NEGOCE"]
+SITUATIONS_NEGOCE = ["EN NÉGOCE", "EN NEGOCE"]      # « Exporté » = volume en négoce (hors Abandon)
+SITE_EXPORT = "BATOURI"                             # site de départ unique des exportations : les billes en négoce lui sont rattachées
+
+
+def a_export(groupe: str) -> bool:
+    """La colonne Exporté n'existe que pour le site de départ et pour le Total."""
+    return groupe.upper() in ("TOTAL", SITE_EXPORT)
 TTL_DONNEES = 300          # secondes : les requêtes sont gardées 5 min (bouton « Actualiser »)
 MAX_ECHECS = 5             # échecs de connexion tolérés ...
 FENETRE_ECHECS = 15 * 60   # ... sur cette durée (secondes) par identifiant
@@ -71,7 +83,7 @@ PALETTE_DEFAUT = ["#3F7F9C", "#7A6AA8", "#B94A44", "#5E8C3A", "#A0763C", "#4C9F7
 
 # Étapes de la filière (mêmes couleurs partout : forêt → bois)
 ETAPES = [("Abattu", "abattu", "#2D6A4F"), ("Exploité", "billonne", "#52B788"),
-          ("Évacué", "evacue", "#C9A27A"), ("Usiné", "usine", "#7A4E2D")]
+          ("Évacué", "evacue", "#C9A27A"), ("Exporté", "exporte", "#4C7FA8"), ("Usiné", "usine", "#7A4E2D")]
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +386,16 @@ def arts() -> dict:
 # ---------------------------------------------------------------------------
 CSS = """
 <style>
+.st-key-zone_systeme{ position:absolute; width:0; height:0; margin:0; padding:0; overflow:hidden; }
+/* Boutons-liens (scans Drive) : couleurs prises dans le thème actif, lisibles en Clair, Soleil, Sombre et Auto */
+a[data-testid^="stBaseLinkButton-secondary"], a[data-testid^="stBaseLinkButton-primary"]{
+  background:var(--soft) !important; border:1px solid var(--border) !important; border-radius:12px !important; min-height:2.6rem; color:var(--text) !important; }
+a[data-testid^="stBaseLinkButton-secondary"] *, a[data-testid^="stBaseLinkButton-primary"] *{ color:var(--text) !important; }
+a[data-testid^="stBaseLinkButton-secondary"]:hover, a[data-testid^="stBaseLinkButton-primary"]:hover{ border-color:var(--accent2) !important; filter:brightness(1.05); }
+a[data-testid^="stBaseLinkButton-tertiary"], a[data-testid^="stBaseLinkButton-tertiary"] *{ color:var(--accent) !important; background:transparent !important; }
+[class*="st-key-scans_"] [data-testid="stHorizontalBlock"]{ flex-wrap:nowrap !important; gap:.5rem !important; }
+[class*="st-key-scans_"] [data-testid="stColumn"]{ min-width:0 !important; }
+[class*="st-key-scan_"] a{ font-size:.82rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap');
 :root{
   --bg:#F1F6EF; --surface:#FFFFFF; --alt:#F4F8F2; --border:#D3DFD3; --text:#14251C;
@@ -395,7 +417,8 @@ h1,h2,h3{ letter-spacing:-.01em; }
 .m4-sw .kn{ position:absolute; top:2.5px; left:2.5px; width:22px; height:22px; border-radius:50%;
   background:radial-gradient(circle at 35% 30%,#bdbdbd,#8a8a8a 70%); box-shadow:0 2px 5px rgba(0,0,0,.4), inset 0 0 0 2px rgba(255,255,255,.35);
   transition:left .35s cubic-bezier(.3,.7,.2,1); }
-.m4-sw:hover .kn, .m4-sw:active .kn, .m4-sw:focus .kn{ left:29.5px; }
+.m4-sw{ -webkit-tap-highlight-color:transparent; outline:none; }
+.m4-sw:active .kn{ left:29.5px; }   /* le curseur ne glisse qu'au clic, jamais au simple survol */
 .m4-sw.off{ opacity:.55; pointer-events:none; }
 .m4-sw.vieux .rail{ background:linear-gradient(90deg,#F2B04C,#E58A2B); }
 .m4-sw-note{ font-size:.7rem; color:#FFE3B0; margin-top:.35rem; }
@@ -540,6 +563,35 @@ table.m4-bt{ min-width:100%; font-size:.64rem; }
 .m4-bt-big thead tr:nth-child(2) th:first-child{ position:static; width:auto; min-width:0; padding:.32rem .3rem !important; left:auto; }
 .m4-bt-big th.sg2{ background:var(--soft); }
 .m4-bt-big td.tt{ border-left:1px solid var(--border); }
+.m4-pan{ max-height:78vh; overflow:auto !important; cursor:grab; overscroll-behavior:contain; }
+.m4-pan.glisse{ cursor:grabbing; user-select:none; }
+.m4-pan thead th{ position:sticky; top:0; z-index:3; }
+.m4-bt-big thead tr:nth-child(2) th:first-child{ position:sticky !important; z-index:3; }
+.m4-rc td.mo, .m4-rc td.ti{ position:sticky; z-index:2; width:28px; min-width:28px; max-width:28px; padding:.5rem 0 !important; text-align:center;
+  writing-mode:vertical-rl; font-weight:700; font-size:.66rem; letter-spacing:.08em; color:#fff; border-bottom:1px solid rgba(255,255,255,.18); }
+.m4-rc td.mo{ left:0; background:var(--deep); font-size:.74rem; }
+.m4-rc td.ti{ left:28px; background:var(--accent2); }
+.m4-rc td.mo span, .m4-rc td.ti span{ display:inline-block; transform:rotate(180deg); white-space:nowrap; }
+.m4-rc .r{ left:56px; }
+.m4-rc td.rt{ position:sticky; left:0; z-index:2; text-align:left; font-weight:700; background:var(--soft); border-right:1px solid var(--border); }
+.m4-rc thead th.corner{ position:sticky; left:0; z-index:5; text-align:center; min-width:56px; }
+.m4-rc thead th.r{ left:56px; z-index:5; }
+.m4-rc tr.t td{ background:var(--soft); font-weight:700; }
+.m4-rc tr.t td.r{ font-style:italic; }
+.m4-rc tr.g td{ background:var(--deep); color:#fff; font-weight:700; }
+.m4-rc tr.g td.rt{ background:var(--deep); }
+.m4-rc td.n{ min-width:84px; }
+.m4-rc-pc{ display:none; }
+.rc-st{ grid-template-columns:repeat(3,1fr) !important; }
+.rc-bar i{ transform-origin:left center; animation:rcgrow .9s cubic-bezier(.2,.75,.2,1) both; }
+@keyframes rcgrow{ from{ transform:scaleX(0); } to{ transform:scaleX(1); } }
+.rc-in{ animation:rcmonte .6s cubic-bezier(.2,.75,.2,1) both; }
+.rc-mois:nth-child(2) .rc-in{ animation-delay:.08s; }
+@keyframes rcmonte{ from{ opacity:0; transform:translateY(10px); } to{ opacity:1; transform:none; } }
+.rc-mois{ margin-bottom:1.1rem; } .rc-mois .bc-card{ margin-bottom:.55rem; }
+.rc-mois .bc-card.gen{ box-shadow:0 8px 22px rgba(18,53,36,.22); }
+@media (prefers-reduced-motion:reduce){ .rc-in, .rc-bar i{ animation:none !important; } }
+@media (min-width:980px){ .m4-rc-cartes{ display:none; } .m4-rc-pc{ display:block; } }
 .m4-bt-pc{ display:none; }
 @media (min-width:980px){ .m4-bt-cartes{ display:none; } .m4-bt-pc{ display:block; } }
 /* Bilan en cartes (téléphone) */
@@ -574,7 +626,7 @@ details.bc-card[open] > summary .bc-h::after{ transform:rotate(180deg); }
 .bc-st b{ font-size:.64rem; font-variant-numeric:tabular-nums; }
 .bc-st b.neg{ color:var(--danger); }
 .bc-sites{ border:1px solid var(--border); border-radius:12px; overflow:hidden; }
-.bc-sl{ display:grid; grid-template-columns:1.2fr 1fr 1fr 1fr; align-items:center; gap:.2rem; padding:.32rem .6rem; font-size:.68rem; border-top:1px solid var(--border); }
+.bc-sl{ display:grid; grid-template-columns:1.15fr 1fr 1fr 1fr 1fr; align-items:center; gap:.2rem; padding:.32rem .6rem; font-size:.68rem; border-top:1px solid var(--border); }
 .bc-sl:first-child{ border-top:0; }
 .bc-sl > span{ font-weight:700; letter-spacing:.03em; }
 .bc-sl > b{ text-align:right; font-variant-numeric:tabular-nums; font-weight:600; }
@@ -743,13 +795,6 @@ div[data-testid="stDataFrame"]{ border-radius:12px; overflow:hidden; border:1px 
 .st-key-btn_alertes ~ .st-key-btn_journal ~ .st-key-btn_partage button{ top:-1.34rem; }
 .st-key-btn_journal button span{ color:#fff !important; }
 .st-key-btn_partage button span{ color:#fff !important; }
-/* Bouton Partager d'une fiche : petite pastille ronde dans l'angle */
-[class*="st-key-shfiche_"]{ position:relative; width:100% !important; height:0; z-index:5; overflow:visible; }
-[class*="st-key-shfiche_"] button{ position:absolute; top:.05rem; right:0; width:34px; height:34px; min-height:0 !important;
-  padding:0 !important; border-radius:50% !important; justify-content:center; background:rgba(201,106,63,.12) !important;
-  border:1px solid rgba(201,106,63,.35) !important; color:#b5532f !important; box-shadow:none !important; }
-[class*="st-key-shfiche_"] button p{ display:none; }
-[class*="st-key-shfiche_"] button span{ color:#b5532f !important; }
 /* Alertes permis */
 .m4-banniere{ background:rgba(185,74,68,.10); border:1px solid rgba(185,74,68,.35); color:#8e2f2a; border-radius:12px;
   padding:.6rem .9rem; font-weight:600; margin:.2rem 0 .8rem; }
@@ -800,6 +845,78 @@ div[data-testid="stDataFrame"]{ border-radius:12px; overflow:hidden; border:1px 
 </style>
 """
 
+# Couche de modernisation : habille l'existant (aucune structure changée), s'appuie sur les variables du thème actif
+CSS_MODERNE = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap');
+:root{ --ombre-s:0 1px 2px rgba(18,53,36,.05), 0 6px 18px rgba(18,53,36,.07); --ombre-m:0 2px 4px rgba(18,53,36,.06), 0 14px 32px rgba(18,53,36,.12);
+  --rayon:20px; --verre:color-mix(in srgb, var(--surface) 82%, transparent); }
+@keyframes m4-leve{ from{ opacity:0; transform:translateY(10px); } to{ opacity:1; transform:none; } }
+@keyframes m4-barre{ from{ transform:scaleX(0); } to{ transform:scaleX(1); } }
+.block-container > div > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]{ animation:m4-leve .45s cubic-bezier(.2,.8,.2,1) both; }
+.m4-brand, .m4-kpi .v, .m4-total .v, h1, h2, h3{ font-family:'Space Grotesk','Inter',system-ui,sans-serif; letter-spacing:-.02em; }
+.stApp{ background:radial-gradient(900px 420px at 100% -80px, color-mix(in srgb, var(--wood) 14%, transparent), transparent 70%), var(--bg); }
+
+/* Bandeau et cartes : coins plus larges, ombre teintée, bord fin */
+.m4-hero{ border-radius:28px; padding:1.15rem 1.1rem 1.05rem; box-shadow:0 18px 38px rgba(18,53,36,.28); }
+.m4-chip{ backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
+.m4-kpi{ border-radius:var(--rayon); border:1px solid color-mix(in srgb, var(--border) 70%, transparent); border-bottom:0; box-shadow:var(--ombre-s);
+  position:relative; overflow:hidden; transition:transform .18s, box-shadow .18s; }
+.m4-kpi::before{ content:""; position:absolute; left:0; top:0; bottom:0; width:4px; background:var(--c, var(--accent)); border-radius:4px 0 0 4px; opacity:.9; }
+.m4-kpi:active{ transform:scale(.98); }
+.m4-kpi .v{ font-size:1.5rem; }
+.m4-total{ border-radius:26px; padding:1.05rem 1.1rem 1rem; box-shadow:0 16px 34px rgba(18,53,36,.26); }
+.m4-card{ border-radius:var(--rayon); border:1px solid color-mix(in srgb, var(--border) 70%, transparent); box-shadow:var(--ombre-s);
+  transition:box-shadow .2s, transform .2s; }
+.m4-card[open]{ box-shadow:var(--ombre-m); }
+.m4-card:active{ transform:scale(.995); }
+.m4-stack{ height:12px; }
+.m4-stack i{ transform-origin:left; animation:m4-barre .8s cubic-bezier(.2,.8,.2,1) both; }
+.m4-sec{ font-size:.7rem; letter-spacing:.12em; margin:1.3rem 0 .55rem; }
+.m4-bille-card, .m4-filtres span{ border-radius:14px; }
+.m4-filtres span{ border-radius:999px; }
+div[data-testid="stExpander"]{ border-radius:var(--rayon); border:1px solid color-mix(in srgb, var(--border) 70%, transparent); box-shadow:var(--ombre-s); }
+div[data-testid="stDataFrame"]{ border-radius:16px; box-shadow:var(--ombre-s); }
+div[data-testid="stVerticalBlockBorderWrapper"]{ border-radius:var(--rayon); }
+
+/* Boutons, champs, sélecteurs : pilules douces */
+.stButton>button, .stFormSubmitButton>button, .stDownloadButton>button{ border-radius:999px; min-height:2.75rem; padding:0 1.1rem;
+  background:var(--surface); box-shadow:var(--ombre-s); transition:transform .12s, box-shadow .2s, filter .2s; }
+.stButton>button:active, .stDownloadButton>button:active{ transform:scale(.97); }
+.stButton>button[kind="primary"], button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"]{
+  background:linear-gradient(135deg,#2D6A4F,#52B788); box-shadow:0 10px 22px rgba(45,106,79,.32); }
+div[data-baseweb="input"], div[data-baseweb="base-input"], div[data-baseweb="select"]>div, textarea{ border-radius:16px !important; }
+[data-testid="stButtonGroup"] [role="radiogroup"]{ border-radius:999px; box-shadow:var(--ombre-s); padding:4px; }
+[data-testid="stButtonGroup"] button[role="radio"]{ border-radius:999px; min-height:40px; transition:background .2s; }
+[data-testid="stButtonGroup"] button[aria-checked="true"]{ background:linear-gradient(135deg,#2D6A4F,#52B788); box-shadow:0 6px 14px rgba(45,106,79,.3); }
+[data-testid="stPopover"] button{ border-radius:999px !important; box-shadow:var(--ombre-s); }
+.st-key-btn_partage button, .st-key-btn_journal button, .st-key-btn_alertes button{ border-radius:999px !important; box-shadow:var(--ombre-s); }
+
+/* Onglets du haut (écran large) en pilules */
+[role="tablist"]{ border-radius:999px; padding:5px; background:color-mix(in srgb, var(--soft) 80%, transparent); }
+[role="tab"]{ border-radius:999px; height:42px; transition:background .2s, color .2s; }
+[role="tab"][aria-selected="true"]{ box-shadow:0 4px 12px rgba(18,53,36,.14); }
+
+/* Téléphone : barre du bas flottante, en verre, avec pastille sur l'onglet actif */
+@media (max-width:979px){
+  .block-container{ padding-bottom:7rem !important; }
+  div[data-testid="stTabs"] > div:first-child{
+    left:12px !important; right:12px !important; bottom:calc(10px + env(safe-area-inset-bottom)) !important; top:auto !important;
+    border:1px solid color-mix(in srgb, var(--border) 60%, transparent) !important; border-radius:30px !important;
+    background:var(--verre) !important; -webkit-backdrop-filter:blur(18px) saturate(1.4); backdrop-filter:blur(18px) saturate(1.4);
+    padding:6px !important; box-shadow:0 18px 40px rgba(10,28,19,.24), 0 2px 6px rgba(10,28,19,.1) !important; }
+  div[data-testid="stTabs"] [role="tablist"]{ background:transparent !important; gap:2px; padding:0 !important; box-shadow:none !important; }
+  div[data-testid="stTabs"] [role="tab"]{ height:50px; border-radius:24px; flex-direction:column; gap:1px; justify-content:center; }
+  div[data-testid="stTabs"] [role="tab"] p{ font-size:min(.68rem, 2.8vw) !important; font-weight:600; }
+  div[data-testid="stTabs"] [role="tab"][aria-selected="true"]{ background:linear-gradient(135deg,#2D6A4F,#52B788) !important; box-shadow:0 8px 18px rgba(45,106,79,.38); }
+  div[data-testid="stTabs"] [role="tab"][aria-selected="true"] p{ color:#fff !important; }
+}
+@media (prefers-reduced-motion:reduce){
+  .block-container > div > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"], .m4-stack i{ animation:none !important; }
+}
+</style>
+"""
+
 # Fond discret de l'application connectée (cernes d'arbre et feuillage très légers)
 CSS_FOND = """
 <style>
@@ -811,6 +928,7 @@ CSS_FOND = """
 
 CSS_CONNEXION = """
 <style>
+[data-testid="stTooltipIcon"] svg, [data-testid="stTooltipHoverTarget"] svg{ color:#CFE3D6 !important; fill:#CFE3D6 !important; }
 .stApp{ background:#0E3426 !important; }
 .stApp::before{ content:"" !important; position:fixed; inset:-5%; z-index:0; pointer-events:none; will-change:transform;
   background:url("__FEUILLAGE__") center / cover no-repeat; animation:m4-derive 48s ease-in-out infinite alternate; }
@@ -1127,7 +1245,7 @@ def est_admin() -> bool:
 # ---------------------------------------------------------------------------
 TOUS_ONGLETS = ["Aperçu", "Abattage", "Carte", "Rapports", "Rechercher", "Chargement"]
 DROITS = {
-    "chantier":    {"onglets": ["Aperçu", "Abattage", "Carte", "Rapports", "Rechercher"], "alertes": True,  "partage": True,  "filtres": True},
+    "chantier":    {"onglets": ["Aperçu", "Abattage", "Carte", "Rapports", "Rechercher", "Chargement"], "alertes": True,  "partage": True,  "filtres": True},
     "parc":        {"onglets": ["Aperçu", "Rechercher", "Chargement"],            "alertes": False, "partage": True,  "filtres": True},
     "tracabilite": {"onglets": TOUS_ONGLETS,                                      "alertes": True,  "partage": True,  "filtres": True},
     "administration": {"onglets": ["Aperçu", "Rapports"],                         "alertes": False, "partage": True,  "filtres": True},
@@ -1212,7 +1330,7 @@ def tenter_connexion(identifiant: str, mot_de_passe: str):
 # ---------------------------------------------------------------------------
 COOKIE_SESSION = "m4_session"
 VERSION_APP = "2026.11"
-DUREE_SESSION_J = 2
+DUREE_SESSION_J = 7          # durée glissante : chaque retour dans l'application la repousse de 7 jours
 
 
 def _empreinte(jeton: str) -> str:
@@ -1252,7 +1370,8 @@ def restaurer_session() -> bool:
         return False
     if not reveiller_base():
         st.stop()
-    sql = ("SELECT u.identifiant, u.nom_affiche, u.actif, {role} AS role FROM public.mobile_jetons j "
+    sql = ("SELECT u.identifiant, u.nom_affiche, u.actif, {role} AS role, "
+           f"(j.expire_le < now() + make_interval(days => {DUREE_SESSION_J - 1})) AS a_renouveler FROM public.mobile_jetons j "
            "JOIN public.mobile_utilisateurs u ON lower(u.identifiant) = lower(j.identifiant) "
            "WHERE j.empreinte = %s AND j.expire_le > now()")
     try:
@@ -1268,14 +1387,20 @@ def restaurer_session() -> bool:
         st.session_state["utilisateur"] = {"id": l["identifiant"], "nom": l["nom_affiche"], "role": l.get("role") or "chantier"}
         charger_preferences(l["identifiant"])
         noter(l["identifiant"], "connexion", "session mémorisée")
+        # session glissante : au plus une fois par jour, un nouveau jeton (7 jours) remplace celui de l'appareil. L'ancien n'est pas
+        # supprimé (un second onglet ouvert en même temps reste reconnu) : il expire de lui-même.
+        if l.get("a_renouveler"):
+            nouveau = memoriser_session(l["identifiant"])
+            if nouveau:
+                st.session_state["_poser_cookie"] = nouveau
         return True
     st.session_state["_jeton_refuse"] = jeton       # expiré, révoqué ou compte bloqué : le cookie est effacé sur l'écran de connexion
     return False
 
 
 JS_POSER_COOKIE = ("<script>document.cookie='" + COOKIE_SESSION + "=__J__; max-age=" + str(DUREE_SESSION_J * 86400) +
-                   "; path=/; SameSite=Strict'+(location.protocol==='https:'?'; Secure':'');</script>")
-JS_EFFACER_COOKIE = "<script>document.cookie='" + COOKIE_SESSION + "=; max-age=0; path=/; SameSite=Strict';</script>"
+                   "; path=/; SameSite=Lax'+(location.protocol==='https:'?'; Secure':'');</script>")
+JS_EFFACER_COOKIE = "<script>document.cookie='" + COOKIE_SESSION + "=; max-age=0; path=/; SameSite=Lax';</script>"
 
 
 # ---------------------------------------------------------------------------
@@ -1318,6 +1443,11 @@ CSS_SOMBRE = """
 }
 .stApp{ background:var(--bg) !important; color:var(--text); }
 .stApp::before{ opacity:.45; }
+[data-testid="stSelectbox"] svg, [data-testid="stMultiSelect"] svg, [data-testid="stDateInput"] svg, [data-testid="stTextInput"] svg, [data-testid="stNumberInput"] svg,
+[data-testid="stSelectbox"] button, [data-testid="stMultiSelect"] button{ color:#B9D1C3 !important; fill:#B9D1C3 !important; }
+label:has(input[role="switch"]) > div:first-of-type{ outline:1px solid #6E8F7C; outline-offset:-1px; }
+[data-testid="stToast"], [data-testid="stToastContainer"] > div{ background:var(--surface) !important; border:1px solid var(--border) !important; }
+[data-testid="stToast"] *, [data-testid="stToastContainer"] > div *{ color:var(--text) !important; }
 [data-testid="stBaseButton-secondary"], .stButton>button:not([kind="primary"]){ background:var(--soft) !important; border-color:var(--border) !important; }
 [data-testid="stBaseButton-secondary"] p, [data-testid="stBaseButton-secondary"] span, .stButton>button:not([kind="primary"]) p{ color:var(--text) !important; }
 .m4-bille-card.exact{ background:#1B3D2D; border-color:#52B788; } .m4-bille-card.exact, .m4-bille-card.exact *{ color:var(--text); }
@@ -1647,8 +1777,8 @@ def ecran_connexion():
         ident = st.text_input("Identifiant", autocomplete="username", placeholder="Identifiant", label_visibility="collapsed")
         mdp = st.text_input("Mot de passe", type="password", autocomplete="current-password",
                             placeholder="Mot de passe", label_visibility="collapsed")
-        rester = st.checkbox(f"Rester connecté {DUREE_SESSION_J} jours sur cet appareil", key="rester",
-                             help="À cocher seulement sur votre téléphone personnel. La déconnexion (Réglages) efface cette mémoire.")
+        rester = st.checkbox(f"Rester connecté {DUREE_SESSION_J} jours sur cet appareil", key="rester", value=True,
+                             help="À décocher sur un appareil qui n'est pas le vôtre. La déconnexion (Réglages) efface cette mémoire.")
         envoi = st.form_submit_button("Se connecter", type="primary", width="stretch")
     if envoi:
         if not reveiller_base():
@@ -1704,7 +1834,7 @@ SELECT COALESCE(a.ess_a, f.ess_f, '') AS essence, COALESCE(a.titre_a, f.titre_f,
 FROM f LEFT JOIN a ON a.grume = f.grume GROUP BY 1, 2
 """
 
-CHAMPS = ("abattu", "n_abattu", "billonne", "n_billes", "abandon", "evacue", "usine", "n_usine",
+CHAMPS = ("abattu", "n_abattu", "billonne", "n_billes", "abandon", "evacue", "exporte", "usine", "n_usine",
           "perte_base", "perte_filles", "n_grumes_b")
 
 
@@ -1716,8 +1846,10 @@ def charger_donnees() -> pd.DataFrame:
                "COALESCE(SUM(volume) FILTER (WHERE UPPER(TRIM(COALESCE(statut,''))) <> 'ABANDON'),0) AS v, COUNT(*) FILTER (WHERE UPPER(TRIM(COALESCE(statut,''))) <> 'ABANDON') AS n, "
                "COALESCE(SUM(volume) FILTER (WHERE UPPER(TRIM(COALESCE(statut,''))) = 'ABANDON'),0) AS aban, "
                "COALESCE(SUM(volume) FILTER (WHERE UPPER(TRIM(COALESCE(situation,''))) = ANY(%s) "
-               "AND UPPER(TRIM(COALESCE(statut,''))) <> 'ABANDON'),0) AS evac "
-               "FROM billonnage GROUP BY 1, 2", [SITUATIONS_EVACUEES])
+               "AND UPPER(TRIM(COALESCE(statut,''))) <> 'ABANDON'),0) AS evac, "
+               "COALESCE(SUM(volume) FILTER (WHERE UPPER(TRIM(COALESCE(situation,''))) = ANY(%s) "
+               "AND UPPER(TRIM(COALESCE(statut,''))) <> 'ABANDON'),0) AS expo "
+               "FROM billonnage GROUP BY 1, 2", [SITUATIONS_EVACUEES, SITUATIONS_NEGOCE])
     usine = q("SELECT COALESCE(UPPER(TRIM(essence)),'') AS essence, COALESCE(TRIM(titre),'') AS titre, "
               "COALESCE(SUM(volume),0) AS v, COUNT(*) AS n FROM billonnage "
               "WHERE UPPER(TRIM(COALESCE(situation,''))) = 'PARC USINE' AND UPPER(TRIM(COALESCE(statut,''))) <> 'ABANDON' GROUP BY 1, 2")
@@ -1733,7 +1865,7 @@ def charger_donnees() -> pd.DataFrame:
     for r in billon:
         d = ligne(r)
         d["billonne"], d["n_billes"] = float(r["v"]), r["n"]
-        d["abandon"], d["evacue"] = float(r["aban"]), float(r["evac"])
+        d["abandon"], d["evacue"], d["exporte"] = float(r["aban"]), float(r["evac"]), float(r["expo"])
     for r in usine:
         d = ligne(r)
         d["usine"], d["n_usine"] = float(r["v"]), r["n"]
@@ -1855,7 +1987,7 @@ def agreger(df: pd.DataFrame, par: str) -> list[tuple[str, dict]]:
     out = []
     for cle, sous in df.groupby(par, sort=False):
         t = totaux(sous)
-        if any(abs(t[c]) > 0.0005 for c in ("abattu", "billonne", "abandon", "evacue", "usine", "perte_base", "perte_filles")):
+        if any(abs(t[c]) > 0.0005 for c in ("abattu", "billonne", "abandon", "evacue", "exporte", "usine", "perte_base", "perte_filles")):
             out.append((cle, t))   # une essence / un titre à 0,000 m³ partout n'est ni affiché ni compté
     return out
 
@@ -2032,8 +2164,8 @@ def filtres_actifs(titre: list, essence: list, sites: list | None = None):
 
 
 def barres_etapes(d: dict, base: float | None = None, actif: str = "") -> str:
-    """Quatre barres : abattu → billonné → évacué → usiné (échelle commune). `actif` : étape mise en avant (tri)."""
-    base = base if base else max(d["abattu"], d["billonne"], d["evacue"], d["usine"], 0.0)
+    """Cinq barres : abattu → exploité → évacué → exporté → usiné (échelle commune). `actif` : étape mise en avant (tri)."""
+    base = base if base else max(d["abattu"], d["billonne"], d["evacue"], d["exporte"], d["usine"], 0.0)
     lignes = []
     for lib, cle, couleur in ETAPES:
         v = d[cle]
@@ -2046,11 +2178,6 @@ def barres_etapes(d: dict, base: float | None = None, actif: str = "") -> str:
 
 def puces_indicateurs(d: dict, nb_lv: int | None = None) -> str:
     p = []
-    if d["n_grumes_b"]:
-        if d["perte"] >= 0:
-            p.append(f'<span class="m4-c {"bad" if d["perte_pct"] > 10 else "wood"}">Perte {fr(d["perte"])} m³ · {d["perte_pct"]:.1f} %</span>')
-        else:
-            p.append(f'<span class="m4-c warn">Excédent {fr(-d["perte"])} m³</span>')
     p.append(f'<span class="m4-c ok">Évacuation {d["taux_evac"]:.1f} %</span>')
     if nb_lv:
         p.append(f'<span class="m4-c wood">{nb_lv} LV</span>')
@@ -2070,20 +2197,19 @@ def ligne_detail(nom: str, d: dict, couleur: str, base: float) -> str:
     return (f'<div class="m4-sub"><div class="m4-sub-top"><span class="m4-dot" style="background:{couleur}"></span>'
             f'<b>{e(nom)}</b><span class="v">{fr(d["billonne"])} <small style="font-weight:500;color:#5A6F60">m³ exploité</small></span></div>'
             f'<div class="m4-gauge"><i style="width:{pct:.0f}%;background:{couleur}"></i></div>'
-            f'<div class="m4-ess-sub">abattu {fr(d["abattu"])} · évacué {fr(d["evacue"])} · usiné {fr(d["usine"])} m³'
-            f'{" · perte " + fr(d["perte"]) + " m³" if d["n_grumes_b"] and d["perte"] > 0 else ""}</div></div>')
+            f'<div class="m4-ess-sub">abattu {fr(d["abattu"])} · évacué {fr(d["evacue"])} · exporté {fr(d["exporte"])} · usiné {fr(d["usine"])} m³</div></div>')
 
 
-LIB_MESURE = {"billonne": "exploité", "abattu": "abattu", "evacue": "évacué", "usine": "usiné", "perte": "de perte"}
+LIB_MESURE = {"abattu": "abattu", "billonne": "exploité", "evacue": "évacué", "exporte": "exporté", "usine": "usiné"}
 
 
 def carte_rapport(nom: str, d: dict, couleur: str, detail_titre: str, detail: list[tuple[str, dict]],
                   couleur_detail, mesure: str = "billonne", rang: int | None = None, nb_lv: int | None = None) -> str:
     """Carte dépliable : résumé (étapes + indicateurs) ; au toucher, la ventilation.
-    Le chiffre de l'en-tête suit la mesure du tri (exploité, abattu, évacué, usiné, perte)."""
+    Le chiffre de l'en-tête suit la mesure du tri (abattu, exploité, évacué, exporté, usiné)."""
     sous_base = max((max(x["billonne"], x["abattu"]) for _, x in detail), default=0.0)
     corps = "".join(ligne_detail(n, x, couleur_detail(n), sous_base) for n, x in detail)
-    valeur = f'{d["perte"]:+.3f}'.replace(".", ",") if mesure == "perte" else fr(d[mesure])
+    valeur = fr(d[mesure])
     rg = f'<span class="m4-rank">{rang}</span>' if rang else ""
     return (f'<details class="m4-card"><summary><div class="m4-card-top">{rg}<span class="m4-dot" style="background:{couleur}"></span>'
             f'<b>{e(nom)}</b><span class="m4-card-vol">{valeur} <small>m³ {LIB_MESURE[mesure]}</small></span>'
@@ -2208,9 +2334,27 @@ def _jour(d) -> str:
     return d.strftime("%d/%m/%Y") if hasattr(d, "strftime") else (str(d) if d else "")
 
 
+# Icônes de la frise (trait, couleur du texte) : 1 inventaire = arbre · 2 abattage = scie · 3 billonnage = rondin · 4 évacuation = camion · 5 usine
+ICONES_ETAPES = {
+    1: "M12 22v-6M12 16c-3.5 0-6-2.4-6-5.5 0-1.2.4-2.3 1-3.1C7 4.8 9.2 3 12 3s5 1.8 5 4.4c.6.8 1 1.9 1 3.1 0 3.1-2.5 5.5-6 5.5z",
+    2: "M12 3l1.5 2.5L16 4.5l.5 2.9 2.9.5-1 2.5L21 12l-2.1 1.6 1 2.5-2.9.5-.5 2.9-2.5-1L12 21l-1.5-2.5-2.5 1-.5-2.9-2.9-.5 1-2.5L3 12l2.1-1.6-1-2.5 2.9-.5.5-2.9 2.5 1zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+    3: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 11.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z",
+    4: "M1 5h14v11H1zM15 9h4l3 3v4h-7zM6 18a2 2 0 1 0 .01 0zM18 18a2 2 0 1 0 .01 0z",
+    5: "M3 21V11l6 4v-4l6 4V4h4v17zM7 18h.01M12 18h.01M17 18h.01",
+}
+
+
+def _icone_etape(rang: int) -> str:
+    d = ICONES_ETAPES.get(rang)
+    if not d:
+        return str(rang)
+    return (f'<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" '
+            f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{d}"/></svg>')
+
+
 def _etape(rang: int, titre: str, genre: str, etat: str, lignes: list[str]) -> str:
     corps = "".join(f'<div class="m4-et-l">{l}</div>' for l in lignes if l)
-    return (f'<div class="m4-et {genre}"><div class="m4-et-pt">{rang}</div><div class="m4-et-c">'
+    return (f'<div class="m4-et {genre}"><div class="m4-et-pt">{_icone_etape(rang)}</div><div class="m4-et-c">'
             f'<div class="m4-et-t">{e(titre)}<span>{e(etat)}</span></div>{corps}</div></div>')
 
 
@@ -2344,7 +2488,7 @@ def boutons_position(grume: str, mere: dict | None, inv: dict | None):
               else (f"{mere.get('df10') or ''} · {mere.get('essence') or ''}" if mere else ""))
     pt = {"cle": "tige", "nom": f"Tige {(inv or mere or {}).get('code_barre') or (mere or {}).get('code_barre_tige') or ''}".strip(),
           "couleur": "#2D6A4F", "utm": _utm_txt(p), "lat": p["lat"], "lon": p["lon"], "detail": detail, "focus": True}
-    if st.button(pt["utm"].split(" · UTM")[0], icon=":material/location_on:", key=f"loc_{grume}", width="stretch",
+    if st.button("Position", icon=":material/location_on:", key=f"loc_{grume}", width="stretch",
                  help=f"Afficher cette position sur la carte ({pt['utm']})"):
         dialogue_position(titre, [pt], "", None)
 
@@ -2449,7 +2593,11 @@ def chaine_tracabilite_html(grume: str, mere: dict | None, lignes: list[dict], e
             etat = f"{len(recues)} / {len(base)} reçue(s) à l'usine"
             genre = "ok" if base and len(recues) == len(base) else ("warn" if recues else "vide")
         etapes.append(_etape(5, "Usine", genre, etat, [e(x) for x in l5]))
-    return '<div class="m4-chaine">' + "".join(etapes) + "</div>"
+    faites = sum(1 for x in etapes if re.search(r'class="m4-et (ok|warn)"', x))
+    pct = round(100 * faites / max(len(etapes), 1))
+    entete_par = (f'<div class="m4-par"><div class="m4-par-t"><b>Parcours</b><span>{faites} / {len(etapes)} étapes</span></div>'
+                  f'<div class="m4-par-b"><i style="width:{pct}%"></i></div></div>')
+    return '<div class="m4-chaine">' + entete_par + "".join(etapes) + "</div>"
 
 
 def afficher_fiche(grume: str, meres: dict, filles: dict, seuil: float, surligner: set | None = None, exacts=None):
@@ -2462,12 +2610,19 @@ def afficher_fiche(grume: str, meres: dict, filles: dict, seuil: float, surligne
     essence = (mere or {}).get("essence") or ""
     titre = (mere or {}).get("titre") or ""
     with st.container(border=True):
-        if st.button("Partager", icon=":material/ios_share:", key=f"shfiche_{grume}"):
-            dialogue_fiche(grume, mere, lignes, seuil)
-        tete = (f'<div class="m4-fiche-t"><b>{e(grume)}</b>{badge(essence, "neutral") if essence else ""}'
-                f'{badge(st_g, GENRE_STATUT.get(st_g, "neutral"))}</div>')
-        sous = " · ".join(x for x in (titre, f"abattue le {mere['date']:%d/%m/%Y}" if mere and mere.get("date") else "") if x)
-        st.markdown(tete + (f'<div class="m4-fiche-s">{e(sous)}</div>' if sous else ""), unsafe_allow_html=True)
+        st.markdown(carte_grume_html(grume, mere, lignes, st_g, GENRE_STATUT.get(st_g, "neutral"), v_mere, v_filles, v_aban), unsafe_allow_html=True)
+        inv_f = _inventaire_pour(str(mere.get("code_barre_tige") or ""), str(mere.get("sequence") or ""), str(mere.get("titre") or ""))[0] if mere else None
+        pos_f = positions_tige(mere, inv_f) if mere else {}
+        with st.container(key=f"acts_{grume}"):          # Partager + Position côte à côte, sous la carte
+            if pos_f.get("inv") or pos_f.get("abat"):
+                c_p, c_l = st.columns(2)
+                with c_p:
+                    if st.button("Partager", icon=":material/ios_share:", key=f"shfiche_{grume}", width="stretch", type="primary"):
+                        dialogue_fiche(grume, mere, lignes, seuil)
+                with c_l:
+                    boutons_position(grume, mere, inv_f)
+            elif st.button("Partager", icon=":material/ios_share:", key=f"shfiche_{grume}", width="stretch", type="primary"):
+                dialogue_fiche(grume, mere, lignes, seuil)
         perte = (v_mere - v_filles) if lignes else 0.0
         n_exploitees = sum(1 for r in lignes if str(r["statut"] or "").strip().upper() != "ABANDON")
         st.markdown('<div class="m4-kpis three">'
@@ -2475,11 +2630,9 @@ def afficher_fiche(grume: str, meres: dict, filles: dict, seuil: float, surligne
                     + kpi("Exploité", fr(v_filles - v_aban), couleur="#52B788", sous=f"{n_exploitees} bille(s)")
                     + kpi("Perte", f"{perte:+.3f}".replace(".", ","), couleur="#B94A44" if perte > 0 else "#2D6A4F")
                     + '</div>', unsafe_allow_html=True)
+        bloc_scans_fiche(grume, lignes, exacts)
         with st.expander("Chaîne de traçabilité", icon=":material/account_tree:", expanded=bool(exacts)):
             st.markdown(chaine_tracabilite_html(grume, mere, lignes, exacts), unsafe_allow_html=True)
-            if mere:
-                inv_, _ok = _inventaire_pour(str(mere.get("code_barre_tige") or ""), str(mere.get("sequence") or ""), str(mere.get("titre") or ""))
-                boutons_position(grume, mere, inv_)
         if not lignes:
             st.markdown('<div class="m4-vide">Pas encore de billes filles pour cette grume.</div>', unsafe_allow_html=True)
             return
@@ -2533,7 +2686,7 @@ def afficher_fiche(grume: str, meres: dict, filles: dict, seuil: float, surligne
 # Bilan par titre et par essence : cartes (téléphone), tableau (PC), Excel, CSV
 # ---------------------------------------------------------------------------
 SANS_SITE = "SANS SITE"
-_CLES_BILAN = ("abattu", "billonne", "abandon", "evacue", "usine")
+_CLES_BILAN = ("abattu", "billonne", "abandon", "evacue", "exporte", "usine")
 
 
 def _cle_nat(t: str) -> list:
@@ -2549,25 +2702,28 @@ def sites_filtres() -> list:
 
 
 def charger_bilan_sites() -> dict:
-    """(essence, titre) -> {site: [évacué, usiné, stock du parc de rupture]} (m³) d'après le site enregistré sur chaque bille ;
+    """(essence, titre) -> {site: [évacué, usiné, stock du parc de rupture, exporté]} (m³) d'après le site enregistré sur chaque bille ;
     {} sans colonne site. Stock du site = billes actuellement en « Parc de rupture » à ce site."""
     if not liste_sites():
         return {}
     res: dict = {}
     for r in q("SELECT COALESCE(UPPER(TRIM(b.essence)),'') AS essence, COALESCE(TRIM(b.titre),'') AS titre, "
-               "COALESCE(NULLIF(UPPER(TRIM(b.site)),''), 'SANS SITE') AS site, "
+               "(CASE WHEN UPPER(TRIM(COALESCE(b.situation,''))) = ANY(%s) THEN %s "
+               "ELSE COALESCE(NULLIF(UPPER(TRIM(b.site)),''), 'SANS SITE') END) AS site, "
                "COALESCE(SUM(b.volume) FILTER (WHERE UPPER(TRIM(COALESCE(b.situation,''))) = ANY(%s) "
                "AND UPPER(TRIM(COALESCE(b.statut,''))) <> 'ABANDON'),0) AS v, "
                "COALESCE(SUM(b.volume) FILTER (WHERE UPPER(TRIM(COALESCE(b.situation,''))) = 'PARC DE RUPTURE' "
-               "AND UPPER(TRIM(COALESCE(b.statut,''))) <> 'ABANDON'),0) AS stock FROM billonnage b GROUP BY 1, 2, 3",
-               [SITUATIONS_EVACUEES]):
-        c = res.setdefault((r["essence"], r["titre"]), {}).setdefault(r["site"], [0.0, 0.0, 0.0])
-        c[0], c[2] = float(r["v"]), float(r["stock"])
+               "AND UPPER(TRIM(COALESCE(b.statut,''))) <> 'ABANDON'),0) AS stock, "
+               "COALESCE(SUM(b.volume) FILTER (WHERE UPPER(TRIM(COALESCE(b.situation,''))) = ANY(%s) "
+               "AND UPPER(TRIM(COALESCE(b.statut,''))) <> 'ABANDON'),0) AS expo FROM billonnage b GROUP BY 1, 2, 3",
+               [SITUATIONS_NEGOCE, SITE_EXPORT, SITUATIONS_EVACUEES, SITUATIONS_NEGOCE]):
+        c = res.setdefault((r["essence"], r["titre"]), {}).setdefault(r["site"], [0.0, 0.0, 0.0, 0.0])
+        c[0], c[2], c[3] = float(r["v"]), float(r["stock"]), float(r["expo"])
     for r in q("SELECT COALESCE(UPPER(TRIM(b.essence)),'') AS essence, COALESCE(TRIM(b.titre),'') AS titre, "
                "COALESCE(NULLIF(UPPER(TRIM(b.site)),''), 'SANS SITE') AS site, COALESCE(SUM(b.volume),0) AS v "
                "FROM billonnage b WHERE UPPER(TRIM(COALESCE(b.situation,''))) = 'PARC USINE' "
                "AND UPPER(TRIM(COALESCE(b.statut,''))) <> 'ABANDON' GROUP BY 1, 2, 3"):
-        res.setdefault((r["essence"], r["titre"]), {}).setdefault(r["site"], [0.0, 0.0, 0.0])[1] = float(r["v"])
+        res.setdefault((r["essence"], r["titre"]), {}).setdefault(r["site"], [0.0, 0.0, 0.0, 0.0])[1] = float(r["v"])
     return res
 
 
@@ -2598,7 +2754,8 @@ def construire_bilan(df: pd.DataFrame, sites_sel: list | None = None) -> dict:
         d = {"n": int(x["n_abattu"]), "auto": auto_n, "abattu": x["abattu"], "prepare": x["billonne"] + x["abandon"],
              "exploite": x["billonne"], "stock": x["billonne"] - x["evacue"], "sites": {}}
         for s in sites:
-            d["sites"][s] = list(cles_site.get(s, [0.0, 0.0, 0.0]))
+            d["sites"][s] = list(cles_site.get(s, [0.0, 0.0, 0.0, 0.0]))
+        d["ex_tot"] = sum(v[3] for v in d["sites"].values())
         d["ev_tot"] = sum(v[0] for v in d["sites"].values())
         d["us_tot"] = sum(v[1] for v in d["sites"].values())
         d["st_tot"] = sum(v[2] for v in d["sites"].values())
@@ -2619,9 +2776,10 @@ def construire_bilan(df: pd.DataFrame, sites_sel: list | None = None) -> dict:
         tt = totaux(sous)
         total = fabrique(tt, {}, sum(a_ok) if a_ok else None)
         for s in sites:
-            total["sites"][s] = [sum(l["sites"][s][k] for l in lignes) for k in range(3)]
-        total["ev_tot"], total["us_tot"], total["st_tot"] = (sum(l["ev_tot"] for l in lignes), sum(l["us_tot"] for l in lignes),
-                                                              sum(l["st_tot"] for l in lignes))
+            total["sites"][s] = [sum(l["sites"][s][k] for l in lignes) for k in range(4)]
+        total["ev_tot"], total["us_tot"], total["st_tot"], total["ex_tot"] = (
+            sum(l["ev_tot"] for l in lignes), sum(l["us_tot"] for l in lignes),
+            sum(l["st_tot"] for l in lignes), sum(l["ex_tot"] for l in lignes))
         total["depasse"] = any(l["depasse"] for l in lignes)
         titres.append({"titre": titre or "—", "lignes": lignes, "total": total})
     general = None
@@ -2630,10 +2788,10 @@ def construire_bilan(df: pd.DataFrame, sites_sel: list | None = None) -> dict:
         a_ok = [t["total"]["auto"] for t in titres if t["total"]["auto"] is not None]
         general = fabrique(tt, {}, sum(a_ok) if a_ok else None)
         for s in sites:
-            general["sites"][s] = [sum(t["total"]["sites"][s][k] for t in titres) for k in range(3)]
-        general["ev_tot"], general["us_tot"], general["st_tot"] = (sum(t["total"]["ev_tot"] for t in titres),
-                                                                    sum(t["total"]["us_tot"] for t in titres),
-                                                                    sum(t["total"]["st_tot"] for t in titres))
+            general["sites"][s] = [sum(t["total"]["sites"][s][k] for t in titres) for k in range(4)]
+        general["ev_tot"], general["us_tot"], general["st_tot"], general["ex_tot"] = (
+            sum(t["total"]["ev_tot"] for t in titres), sum(t["total"]["us_tot"] for t in titres),
+            sum(t["total"]["st_tot"] for t in titres), sum(t["total"]["ex_tot"] for t in titres))
         general["depasse"] = any(t["total"]["depasse"] for t in titres)
     return {"sites": sites, "titres": titres, "general": general}
 
@@ -2646,8 +2804,9 @@ def _pieds_txt(d: dict) -> str:
 
 def bilan_cartes_html(b: dict) -> str:
     """Une carte par titre (repliable s'il y en a plusieurs) : pieds abattus / autorisés, volumes, puis un bandeau par site."""
-    def ligne_site(nom, ev, us, st_, cls=""):
-        return f'<div class="bc-sl{cls}"><span>{e(nom)}</span><b>{fr(ev)}</b><b>{fr(us)}</b><b>{fr(st_)}</b></div>'
+    def ligne_site(nom, ev, ex, us, st_, cls=""):
+        cell_ex = fr(ex) if a_export(nom) else "—"
+        return f'<div class="bc-sl{cls}"><span>{e(nom)}</span><b>{fr(ev)}</b><b>{cell_ex}</b><b>{fr(us)}</b><b>{fr(st_)}</b></div>'
 
     def essence(l):
         auto = l["auto"]
@@ -2659,10 +2818,10 @@ def bilan_cartes_html(b: dict) -> str:
                         for lib, cle in (("Abattu", "abattu"), ("Préparé", "prepare"), ("Exploité", "exploite"), ("Stock forêt", "stock")))
         actifs = [(s, v) for s, v in l["sites"].items() if max(v) > 0.0005]
         if actifs:
-            lignes_s = "".join(ligne_site(s, v[0], v[1], v[2]) for s, v in actifs)
+            lignes_s = "".join(ligne_site(s, v[0], v[3], v[1], v[2]) for s, v in actifs)
             if len(actifs) > 1:
-                lignes_s += ligne_site("Total", l["ev_tot"], l["us_tot"], l["st_tot"], " tot")
-            sites = ('<div class="bc-sites"><div class="bc-sl hd"><span>Site</span><b>Évacué</b><b>Usiné</b><b>Stock</b></div>'
+                lignes_s += ligne_site("Total", l["ev_tot"], l["ex_tot"], l["us_tot"], l["st_tot"], " tot")
+            sites = ('<div class="bc-sites"><div class="bc-sl hd"><span>Site</span><b>Évacué</b><b>Exporté</b><b>Usiné</b><b>Stock</b></div>'
                      + lignes_s + '</div>')
         else:
             sites = '<div class="bc-aucun">Aucune évacuation</div>'
@@ -2671,7 +2830,7 @@ def bilan_cartes_html(b: dict) -> str:
 
     def entete(titre, d, general=False):
         cls = " red" if d["depasse"] else ""
-        sous = f'Abattu {fr(d["abattu"])} · Évacué {fr(d["ev_tot"])} · Usiné {fr(d["us_tot"])}'
+        sous = f'Abattu {fr(d["abattu"])} · Évacué {fr(d["ev_tot"])} · Exporté {fr(d["ex_tot"])} · Usiné {fr(d["us_tot"])}'
         return (f'<div class="bc-h"><div><b>{"Total général" if general else "Titre " + e(titre)}</b><small>{sous}</small></div>'
                 f'<span class="bc-pill{cls}">{e(_pieds_txt(d))} pieds</span></div>')
 
@@ -2690,20 +2849,23 @@ def bilan_cartes_html(b: dict) -> str:
 
 
 def bilan_pc_html(b: dict) -> str:
-    """Tableau large (PC), même organisation que l'export Excel : colonnes communes, un groupe Évacué/Usiné par site, Stock."""
+    """Tableau large (PC), même organisation que l'export Excel : colonnes communes, un groupe Évacué/Exporté/Usiné/Stock par site."""
     sites = b["sites"]
     groupes = list(sites) + (["TOTAL"] if len(sites) > 1 else [])
     h1 = ('<th rowspan="2"></th><th class="r" rowspan="2">Essence</th><th rowspan="2">Pieds<br>abattus / autorisés</th>'
           '<th rowspan="2">Volume abattu</th><th rowspan="2">Préparé</th><th rowspan="2">Exploité</th>'
-          + "".join(f'<th colspan="3" class="sg">{e(g)}</th>' for g in groupes) + '<th rowspan="2">Stock forêt</th>')
-    h2 = "".join('<th class="sg2">Évacué</th><th class="sg2">Usiné</th><th class="sg2">Stock</th>' for _ in groupes)
+          + "".join(f'<th colspan="{4 if a_export(g) else 3}" class="sg">{e(g)}</th>' for g in groupes) + '<th rowspan="2">Stock forêt</th>')
+    h2 = "".join('<th class="sg2">Évacué</th>' + ('<th class="sg2">Exporté</th>' if a_export(g) else "")
+                 + '<th class="sg2">Usiné</th><th class="sg2">Stock</th>' for g in groupes)
 
     def cells(d):
         cp = "n neg" if d["depasse"] else "n"
         cs = "n neg" if d["stock"] < -0.0005 else "n"
-        sit = "".join(f'<td class="n tt">{fr(v[0])}</td><td class="n">{fr(v[1])}</td><td class="n">{fr(v[2])}</td>' for v in d["sites"].values())
+        sit = "".join(f'<td class="n tt">{fr(v[0])}</td>' + (f'<td class="n">{fr(v[3])}</td>' if a_export(s_) else "")
+                      + f'<td class="n">{fr(v[1])}</td><td class="n">{fr(v[2])}</td>' for s_, v in d["sites"].items())
         if len(sites) > 1:
-            sit += f'<td class="n tt">{fr(d["ev_tot"])}</td><td class="n">{fr(d["us_tot"])}</td><td class="n">{fr(d["st_tot"])}</td>'
+            sit += (f'<td class="n tt">{fr(d["ev_tot"])}</td><td class="n">{fr(d["ex_tot"])}</td>'
+                    f'<td class="n">{fr(d["us_tot"])}</td><td class="n">{fr(d["st_tot"])}</td>')
         return (f'<td class="{cp}">{e(_pieds_txt(d))}</td><td class="n">{fr(d["abattu"])}</td><td class="n">{fr(d["prepare"])}</td>'
                 f'<td class="n">{fr(d["exploite"])}</td>{sit}<td class="{cs}">{fr(d["stock"])}</td>')
 
@@ -2715,7 +2877,7 @@ def bilan_pc_html(b: dict) -> str:
         corps.append(f'<tr class="t"><td class="r">Total</td>{cells(t["total"])}</tr>')
     if b["general"]:
         corps.append(f'<tr class="g"><td class="tl" style="background:var(--deep)"></td><td class="r">TOTAL</td>{cells(b["general"])}</tr>')
-    return (f'<div class="m4-bt-pc"><div class="m4-mx-wrap"><table class="m4-mx m4-bt m4-bt-big"><thead><tr>{h1}</tr><tr>{h2}</tr></thead>'
+    return (f'<div class="m4-bt-pc"><div class="m4-mx-wrap m4-pan"><table class="m4-mx m4-bt m4-bt-big"><thead><tr>{h1}</tr><tr>{h2}</tr></thead>'
             f'<tbody>{"".join(corps)}</tbody></table></div></div>')
 
 
@@ -2729,18 +2891,18 @@ def bilan_titre_essence_html(df: pd.DataFrame, sites_sel: list | None = None) ->
 def _entetes_bilan(sites: list) -> list[str]:
     cols = ["Titre", "Essence", "Pieds abattus", "Pieds autorisés", "Volume abattu (m³)", "Préparé (m³)", "Exploité (m³)"]
     for s in sites:
-        cols += [f"{s} - Évacué (m³)", f"{s} - Usiné (m³)", f"{s} - Stock (m³)"]
+        cols += [f"{s} - Évacué (m³)"] + ([f"{s} - Exporté (m³)"] if a_export(s) else []) + [f"{s} - Usiné (m³)", f"{s} - Stock (m³)"]
     if len(sites) > 1:
-        cols += ["TOTAL - Évacué (m³)", "TOTAL - Usiné (m³)", "TOTAL - Stock (m³)"]
+        cols += ["TOTAL - Évacué (m³)", "TOTAL - Exporté (m³)", "TOTAL - Usiné (m³)", "TOTAL - Stock (m³)"]
     return cols + ["Stock forêt (m³)"]
 
 
 def _ligne_bilan(titre, essence, d, sites) -> list:
     v = [titre, essence, d["n"], d["auto"] if d["auto"] is not None else "", d["abattu"], d["prepare"], d["exploite"]]
     for s in sites:
-        v += [d["sites"][s][0], d["sites"][s][1], d["sites"][s][2]]
+        v += [d["sites"][s][0]] + ([d["sites"][s][3]] if a_export(s) else []) + [d["sites"][s][1], d["sites"][s][2]]
     if len(sites) > 1:
-        v += [d["ev_tot"], d["us_tot"], d["st_tot"]]
+        v += [d["ev_tot"], d["ex_tot"], d["us_tot"], d["st_tot"]]
     return v + [d["stock"]]
 
 
@@ -2758,7 +2920,7 @@ def bilan_titre_essence_csv(df: pd.DataFrame, sites_sel: list | None = None) -> 
 
 
 def bilan_titre_essence_xlsx(df: pd.DataFrame, sites_sel: list | None = None, filtres_txt: str = "") -> bytes:
-    """Classeur Excel mis en page : colonne Titre fusionnée (texte vertical), un groupe Évacué/Usiné par site, Stock, totaux."""
+    """Classeur Excel mis en page : colonne Titre fusionnée (texte vertical), un groupe Évacué/Exporté/Usiné/Stock par site, totaux."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter as lettre
@@ -2772,7 +2934,7 @@ def bilan_titre_essence_xlsx(df: pd.DataFrame, sites_sel: list | None = None, fi
     vert, vert2, clair, gris = "1B4332", "40916C", "D8EFE0", "F3F7F4"
     fine = Side(style="thin", color="B9C7BC")
     bord = Border(left=fine, right=fine, top=fine, bottom=fine)
-    ncol = 7 + 3 * len(groupes) + 1
+    ncol = 7 + sum(4 if a_export(g) else 3 for g in groupes) + 1
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)
     ws["A1"] = "Bilan par titre et par essence (m³)"
     ws["A1"].font = Font(name="Calibri", size=14, bold=True, color=vert)
@@ -2785,12 +2947,12 @@ def bilan_titre_essence_xlsx(df: pd.DataFrame, sites_sel: list | None = None, fi
         ws.cell(4, i, h)
     c = 8
     for g in groupes:
-        ws.merge_cells(start_row=4, start_column=c, end_row=4, end_column=c + 2)
+        noms = ["Évacué"] + (["Exporté"] if a_export(g) else []) + ["Usiné", "Stock"]
+        ws.merge_cells(start_row=4, start_column=c, end_row=4, end_column=c + len(noms) - 1)
         ws.cell(4, c, g)
-        ws.cell(5, c, "Évacué")
-        ws.cell(5, c + 1, "Usiné")
-        ws.cell(5, c + 2, "Stock")
-        c += 3
+        for j, nom in enumerate(noms):
+            ws.cell(5, c + j, nom)
+        c += len(noms)
     ws.merge_cells(start_row=4, start_column=c, end_row=5, end_column=c)
     ws.cell(4, c, "Stock forêt")
     for r in (4, 5):
@@ -2858,17 +3020,17 @@ def bilan_titre_essence_xlsx(df: pd.DataFrame, sites_sel: list | None = None, fi
 
 
 # ----- Vue 1 : Aperçu --------------------------------------------------------
-def volumes_sites(df: pd.DataFrame, sites: list) -> tuple[float, float, float]:
-    """Évacué, usiné et stock du parc de rupture des sites choisis, pour les (essence, titre) du filtre."""
+def volumes_sites(df: pd.DataFrame, sites: list) -> tuple[float, float, float, float]:
+    """Évacué, usiné, stock du parc de rupture et exporté des sites choisis, pour les (essence, titre) du filtre."""
     par_site = charger_bilan_sites()
     cles = set(zip(df["essence"], df["titre"]))
     voulus = {s.upper() for s in sites}
-    ev = us = st_ = 0.0
+    ev = us = st_ = ex = 0.0
     for cle in cles:
         for s, v in par_site.get(cle, {}).items():
             if s in voulus:
-                ev, us, st_ = ev + v[0], us + v[1], st_ + v[2]
-    return ev, us, st_
+                ev, us, st_, ex = ev + v[0], us + v[1], st_ + v[2], ex + v[3]
+    return ev, us, st_, ex
 
 
 def vue_apercu(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list):
@@ -2878,15 +3040,14 @@ def vue_apercu(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list):
     nb_lv = int(ev["lv"].nunique()) if len(ev) and not sites else 0
     stock_site = None
     if sites:     # le site ne touche que ce qui est rattaché aux billes évacuées : évacué, usiné et stock du parc de ces sites
-        d["evacue"], d["usine"], stock_site = volumes_sites(df, sites)
+        d["evacue"], d["usine"], stock_site, d["exporte"] = volumes_sites(df, sites)
         d["taux_evac"] = (d["evacue"] / d["billonne"] * 100) if d["billonne"] > 0 else 0.0
     st.markdown('<div class="m4-kpis">'
                 + kpi("Abattu", fr(d["abattu"]), couleur="#2D6A4F", sous=f"{int(d['n_abattu'])} grume(s) · {nb_df10(titre, essence)} DF10")
                 + kpi("Exploité", fr(d["billonne"]), couleur="#52B788", sous=f"{int(d['n_billes'])} bille(s)")
-                + kpi("Perte billonnage", f"{d['perte']:+.3f}".replace(".", ","), couleur="#B94A44",
-                      sous=f"{d['perte_pct']:.1f} % des grumes billonnées")
                 + kpi("Évacué", fr(d["evacue"]), couleur="#C9A27A",
                       sous=f"taux {d['taux_evac']:.1f} %" + (f" · {nb_lv} LV" if nb_lv else "") + (" · site(s) choisi(s)" if sites else ""))
+                + kpi("Exporté", fr(d["exporte"]), couleur="#4C7FA8", sous="en négoce" + (" · site(s) choisi(s)" if sites else ""))
                 + kpi("Usiné", fr(d["usine"]), couleur="#7A4E2D")
                 + (kpi("Stock du site", fr(stock_site), couleur="#2D6A4F", sous="au parc de rupture") if sites else "")
                 + kpi("Abandon", fr(d["abandon"]), couleur="#8A8A6A")
@@ -2911,7 +3072,7 @@ def vue_apercu(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list):
         st.markdown('<div class="m4-sec">Bilan par titre et par essence (m³)</div>' + tableau, unsafe_allow_html=True)
         st.caption("Pieds = abattus / autorisés par le permis (en rouge : dépassement) · Préparé = billonné, abandon compris · "
                    "Exploité = hors abandon · Stock forêt = exploité − évacué (tous sites) · Stock d'un site = billes actuellement au "
-                   "parc de rupture de ce site. Usiné = billes en Parc usine. Évacué et usiné sont ventilés par site d'après le site enregistré sur chaque bille."
+                   "parc de rupture de ce site. Exporté = billes en négoce, tous partis du site de départ (Batouri). Usiné = billes en Parc usine. Évacué, exporté et usiné sont ventilés par site d'après le site enregistré sur chaque bille."
                    + (" Le filtre Site limite l'évacué, l'usiné et le stock du site." if sites else "")
                    + " Touchez un titre pour ouvrir ou replier sa carte.")
         txt_f = " · ".join(x for x in (("Titre : " + ", ".join(titre)) if titre else "", ("Sites : " + ", ".join(sites)) if sites else "",
@@ -2925,10 +3086,276 @@ def vue_apercu(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list):
     st.caption("Ouvrez l'onglet « Rapports » : par essence, par titre, croisé essence × titre, et le rapport d'évacuation (LV utilisés).")
 
 
+# ----- Récap : Mois ▸ Titre ▸ Essence (billes, volume) pour chaque étape --------------------------------
+MOIS_LIB = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"]
+ETAPES_RECAP = ["Abattu", "Exploité", "Billonné", "Évacué", "Exporté", "Usiné"]
+AIDE_RECAP = {
+    "Abattu": "Arbres abattus (pieds), classés par date d'abattage.",
+    "Exploité": "Billes billonnées hors abandon, classées par date de billonnage.",
+    "Billonné": "Toutes les billes billonnées (abandon compris), classées par date de billonnage.",
+    "Évacué": "Billes évacuées (Parc de rupture, négoce, Parc usine), classées par date d'évacuation.",
+    "Exporté": "Billes en négoce, classées par date d'évacuation.",
+    "Usiné": "Billes passées au Parc usine, classées par date d'usinage (table Production).",
+}
+# Raccourcis : cochent les mois correspondants dans la liste « Mois » (l'utilisateur peut ensuite ajuster)
+RACCOURCIS_MOIS = {
+    "T1": [1, 2, 3], "T2": [4, 5, 6], "T3": [7, 8, 9], "T4": [10, 11, 12],
+    "S1": [1, 2, 3, 4, 5, 6], "S2": [7, 8, 9, 10, 11, 12],
+}
+NOMS_RACCOURCIS = {"T1": "1er trimestre", "T2": "2e trimestre", "T3": "3e trimestre", "T4": "4e trimestre",
+                   "S1": "1er semestre", "S2": "2e semestre"}
+ETAPES_SITE = ("Évacué", "Exporté", "Usiné")   # étapes auxquelles le filtre Site s'applique
+
+
+def _choisir_mois(numeros: list):
+    st.session_state["rc_mois"] = [MOIS_LIB[n - 1] for n in numeros]
+
+
+def _selection_recap():
+    """Année + mois choisis. Retourne (annee ou None, [numéros de mois] ou [] = tous, texte de la période)."""
+    auj = datetime.now(FUSEAU).date()
+    annees = ["Toutes"] + [str(a) for a in range(auj.year, auj.year - 6, -1)]
+    st.markdown('<div class="m4-sec">Période</div>', unsafe_allow_html=True)
+    c1, c2 = st.columns([1, 3])
+    an = c1.selectbox("Année", annees, key="rc_annee", label_visibility="collapsed")
+    st.session_state.setdefault("rc_mois", [])
+    with c2:
+        st.multiselect("Mois", MOIS_LIB, key="rc_mois", placeholder="Tous les mois — ou choisissez les mois",
+                       label_visibility="collapsed")
+    actuels = sorted(MOIS_LIB.index(m) + 1 for m in st.session_state["rc_mois"] if m in MOIS_LIB)
+    with st.container(key="rc_raccourcis"):
+        cols = st.columns(8)
+        for col, (code, mois) in zip(cols, RACCOURCIS_MOIS.items()):
+            col.button(code, key=f"rc_rac_{code}", on_click=_choisir_mois, args=(mois,), width="stretch",
+                       type="primary" if actuels == mois else "secondary",
+                       help=f"{NOMS_RACCOURCIS[code]} : " + ", ".join(MOIS_LIB[n - 1] for n in mois))
+        cols[6].button("Année", key="rc_rac_annee", on_click=_choisir_mois, args=(list(range(1, 13)),), width="stretch",
+                       type="primary" if actuels == list(range(1, 13)) else "secondary",
+                       help="Année entière : les 12 mois, chacun présenté séparément")
+        cols[7].button(":material/close:", key="rc_rac_vider", on_click=_choisir_mois, args=([],), width="stretch",
+                       help="Vider la sélection de mois")
+    st.html("<style>.st-key-rc_raccourcis button{ min-width:0 !important; padding:.25rem .1rem !important; }"
+            ".st-key-rc_raccourcis [data-testid='stHorizontalBlock']{ gap:.3rem !important; flex-wrap:nowrap !important; }"
+            ".st-key-rc_raccourcis [data-testid='stColumn']{ min-width:0 !important; }</style>")
+    return (int(an) if an != "Toutes" else None), actuels, texte_mois(actuels, an if an != "Toutes" else None)
+
+
+def texte_mois(mois: list, annee) -> str:
+    """Libellé de la période : « 1er trimestre 2026 », « Janvier, Mars 2026 », « Toute la période »."""
+    nom = next((NOMS_RACCOURCIS[c] for c, m in RACCOURCIS_MOIS.items() if m == mois), None)
+    if nom is None and mois and mois != list(range(1, 13)):
+        nom = ", ".join(MOIS_LIB[n - 1] for n in mois)
+    if nom is None:
+        return f"Année {annee}" if annee else "Toute la période"
+    return f"{nom} {annee}" if annee else f"{nom} (toutes années)"
+
+
+def donnees_recap(etape: str, titre: list, essence: list, du, au, sites: list | None = None,
+                  annee: int | None = None, mois: list | None = None) -> tuple[list, list]:
+    """Lignes (mois, titre, essence, n, volume, *détail) de l'étape choisie, et libellés des colonnes de détail."""
+    if etape == "Abattu":
+        src, al, date, cond, pre, extras, libs = "abattage a", "a", "a.date", [], [], "", []
+    elif etape in ("Exploité", "Billonné"):
+        src, al, date = "billonnage b", "b", "b.date_billonnage"
+        cond, pre, extras, libs = ([NON_ABANDON] if etape == "Exploité" else []), [], "", []
+    elif etape == "Évacué":
+        src, al, date, extras, libs = "billonnage b", "b", DATE_EVAC, "", []
+        pre, cond = [], [SIT_EVAC, NON_ABANDON]
+    elif etape == "Exporté":
+        src, al, date, extras, libs = "billonnage b", "b", DATE_EVAC, "", []
+        pre, cond = [], [SIT_EVAC, NON_ABANDON]
+    else:  # Usiné
+        src = "billonnage b JOIN production p ON UPPER(TRIM(p.code_barre)) = UPPER(TRIM(b.code_barre))"
+        al, date, extras, libs, pre = "b", "p.date_usinage", "", [], []
+        cond = ["UPPER(TRIM(COALESCE(b.situation,''))) = 'PARC USINE'", NON_ABANDON]
+    params = list(pre)
+    if etape == "Évacué":
+        params.append(SITUATIONS_EVACUEES)
+    elif etape == "Exporté":
+        params.append(SITUATIONS_NEGOCE)
+    w = list(cond)
+    if titre:
+        w.append(f"TRIM(COALESCE({al}.titre,'')) = ANY(%s)")
+        params.append(list(titre))
+    if essence:
+        w.append(f"UPPER(TRIM({al}.essence)) = ANY(%s)")
+        params.append(list(essence))
+    if sites and etape in ETAPES_SITE:     # filtre Site : évacué / usiné d'après le site de la bille ; exporté = site de départ unique
+        if etape == "Exporté":
+            if SITE_EXPORT not in [x.upper() for x in sites]:
+                w.append("1 = 0")
+        else:
+            w.append("UPPER(TRIM(COALESCE(b.site,''))) = ANY(%s)")
+            params.append([x.upper() for x in sites])
+    if du:
+        w.append(f"{date} >= %s")
+        params.append(du)
+    if au:
+        w.append(f"{date} <= %s")
+        params.append(au)
+    if annee:
+        w.append(f"EXTRACT(YEAR FROM {date}) = %s")
+        params.append(int(annee))
+    if mois and len(mois) < 12:
+        w.append(f"EXTRACT(MONTH FROM {date}) = ANY(%s)")
+        params.append([int(m) for m in mois])
+    sql = (f"SELECT date_trunc('month', {date})::date AS mois, COALESCE(TRIM({al}.titre),'') AS titre, "
+           f"COALESCE(UPPER(TRIM({al}.essence)),'') AS essence, COUNT(*) AS n, COALESCE(SUM({al}.volume),0) AS v{extras} "
+           f"FROM {src}" + (" WHERE " + " AND ".join(w) if w else "") + " GROUP BY 1, 2, 3")
+    lignes = q(sql, params)
+    out = []
+    for r in lignes:
+        det = [float(r[f"d{i + 1}"]) for i in range(len(libs))]
+        out.append((r["mois"], r["titre"] or "Sans titre", r["essence"] or "Non renseignée", int(r["n"]), float(r["v"]), *det))
+    return out, libs
+
+
+def structure_recap(lignes: list, decoupe: str) -> list:
+    """[(libellé de période, [(titre, [(essence, n, v, *détail)], total)], total)] : périodes en ordre chronologique."""
+    def cle(m):
+        if m is None:
+            return (9999, 99, "Sans date")
+        if decoupe == "Par année":
+            return (m.year, 0, str(m.year))
+        if decoupe == "Par mois":
+            return (m.year, m.month, f"{MOIS_LIB[m.month - 1]} {m.year}")
+        return (0, 0, "Période")
+    per: dict = {}
+    for m, t, es, n, v, *det in lignes:
+        d = per.setdefault(cle(m), {}).setdefault(t, {}).setdefault(es, [0, 0.0] + [0.0] * len(det))
+        d[0] += n
+        d[1] += v
+        for i, x in enumerate(det):
+            d[2 + i] += x
+
+    def somme(lst):
+        return [sum(x[i] for x in lst) for i in range(len(lst[0]))] if lst else []
+    out = []
+    for k in sorted(per):
+        titres = []
+        for t in sorted(per[k]):
+            ess = sorted(([es] + d for es, d in per[k][t].items()), key=lambda x: -x[2])
+            titres.append((t, ess, somme([x[1:] for x in ess])))
+        out.append((k[2], titres, somme([t[2] for t in titres])))
+    return out
+
+
+def recap_pc_html(struct: list, lib_n: str, libs: list, unite_decoupe: str) -> str:
+    cols_det = "".join(f'<th>{e(l)}</th>' for l in libs)
+    entete = (f'<thead><tr><th class="corner" colspan="2">{"Mois" if unite_decoupe == "Par mois" else "Période"}&nbsp;/&nbsp;Titre</th>'
+              f'<th class="r">Essence</th><th>{e(lib_n)}</th><th>Volume (m³)</th>{cols_det}</tr></thead>')
+
+    def nums(tot, cls=""):
+        return (f'<td class="n{cls}">{fr(tot[0], 0)}</td><td class="n{cls}">{fr(tot[1])}</td>'
+                + "".join(f'<td class="n{cls}">{fr(x)}</td>' for x in tot[2:]))
+    corps = []
+    for periode, titres, tot in struct:
+        nlig = sum(len(es) + 1 for _, es, _ in titres)
+        prem = True
+        for t, es, tt in titres:
+            for i, x in enumerate(es):
+                mo = f'<td class="mo" rowspan="{nlig}"><span>{e(periode)}</span></td>' if prem else ""
+                ti = f'<td class="ti" rowspan="{len(es) + 1}"><span>{e(t)}</span></td>' if i == 0 else ""
+                prem = False
+                corps.append(f'<tr>{mo}{ti}<td class="r">{e(x[0])}</td>{nums(x[1:])}</tr>')
+            corps.append(f'<tr class="t"><td class="r">Total</td>{nums(tt)}</tr>')
+        corps.append(f'<tr class="g"><td class="rt" colspan="3" style="text-align:center">TOTAL {e(periode)}</td>{nums(tot)}</tr>')
+    if len(struct) > 1:
+        g = [sum(p[2][i] for p in struct) for i in range(len(struct[0][2]))]
+        corps.append(f'<tr class="g"><td class="rt" colspan="3" style="text-align:center">TOTAL GÉNÉRAL</td>{nums(g)}</tr>')
+    return (f'<div class="m4-rc-pc"><div class="m4-mx-wrap m4-pan"><table class="m4-mx m4-rc">{entete}'
+            f'<tbody>{"".join(corps)}</tbody></table></div></div>')
+
+
+def recap_cartes_html(struct: list, lib_n: str, libs: list) -> str:
+    """Vue mobile : même design que les cartes de l'Aperçu (bandeau du mois, une carte repliable par titre, barres animées)."""
+    cartes = []
+    ouvert_tous = " open" if sum(len(ts) for _, ts, _ in struct) <= 3 else ""
+    for periode, titres, tot in struct:
+        bloc = [f'<div class="bc-card gen rc-in"><div class="bc-h"><div><b>{e(periode)}</b>'
+                f'<small>{fr(tot[1])} m³ · {fr(tot[0], 0)} {e(lib_n.lower())} · {len(titres)} titre{"s" if len(titres) > 1 else ""}</small></div>'
+                f'<span class="bc-pill">{fr(tot[1], 1)} m³</span></div></div>']
+        for k, (t, es, tt) in enumerate(titres):
+            lignes = ""
+            for x in es:
+                part = (x[2] / tt[1] * 100) if tt[1] else 0
+                lignes += (f'<div class="bc-ess"><div class="bc-l1"><span class="bc-nm"><i style="background:{couleur_essence(x[0])}"></i>{e(x[0])}</span>'
+                           f'<span class="bc-pieds"><b>{fr(x[2])}</b> m³</span></div>'
+                           f'<div class="bc-bar rc-bar"><i style="width:{max(part, 1.5):.1f}%"></i></div>'
+                           f'<div class="bc-stats rc-st"><div class="bc-st"><span>{e(lib_n)}</span><b>{fr(x[1], 0)}</b></div>'
+                           f'<div class="bc-st"><span>Moy. / pièce</span><b>{fr(x[2] / x[1] if x[1] else 0)}</b></div>'
+                           f'<div class="bc-st"><span>Part du titre</span><b>{part:.1f} %</b></div></div>')
+                if libs:
+                    lignes += '<div class="bc-aucun">' + " · ".join(f"{e(l)} {fr(v)}" for l, v in zip(libs, x[3:])) + '</div>'
+                lignes += '</div>'
+            pied = (f'<div class="bc-pied"><span>Total titre</span><span>{e(lib_n)} <b>{fr(tt[0], 0)}</b> · Volume <b>{fr(tt[1])}</b> m³</span></div>')
+            bloc.append(f'<details class="bc-card rc-in"{ouvert_tous}><summary><div class="bc-h"><div><b>Titre {e(t)}</b>'
+                        f'<small>{len(es)} essence{"s" if len(es) > 1 else ""} · {fr(tt[0], 0)} {e(lib_n.lower())}</small></div>'
+                        f'<span class="bc-pill">{fr(tt[1], 1)} m³</span></div></summary>{lignes}{pied}</details>')
+        cartes.append('<div class="rc-mois">' + "".join(bloc) + '</div>')
+    return '<div class="m4-rc-cartes">' + "".join(cartes) + '</div>'
+
+
+def vue_recap(titre: list, essence: list):
+    st.html("<style>.st-key-rc_etape button{ min-width:0 !important; padding-left:.25rem !important; padding-right:.25rem !important; }"
+            ".st-key-rc_etape button p{ white-space:normal !important; text-align:center; line-height:1.15 !important; }</style>")
+    etape = seg("Étape", ETAPES_RECAP, default="Exploité", key="rc_etape", label_visibility="collapsed") or "Exploité"
+    annee, mois, txt_periode = _selection_recap()
+    du = au = None
+    decoupe = "Par mois"      # le récapitulatif est toujours présenté mois par mois
+    st.caption(AIDE_RECAP[etape] + " · " + txt_periode + ".")
+    try:
+        sites = sites_filtres() if etape in ETAPES_SITE else []
+        lignes, libs = donnees_recap(etape, titre, essence, du, au, sites, annee, mois)
+    except Exception as exc:
+        if etape == "Usiné":
+            st.markdown('<div class="m4-vide">Les dates d\'usinage (table Production) ne sont pas disponibles dans la base en ligne.</div>',
+                        unsafe_allow_html=True)
+            return
+        st.error(f"Lecture impossible : {exc}")
+        return
+    if not lignes:
+        st.markdown('<div class="m4-vide">Aucune donnée pour cette étape et cette période.</div>', unsafe_allow_html=True)
+        return
+    struct = structure_recap(lignes, decoupe)
+    lib_n = "Pieds" if etape == "Abattu" else "Billes"
+    tot = [sum(p[2][i] for p in struct) for i in range(len(struct[0][2]))]
+    st.markdown('<div class="m4-kpis">' + kpi(lib_n, fr(tot[0], 0), "", "#2D6A4F") + kpi("Volume", fr(tot[1]), "m³", "#52B788")
+                + kpi("Titres", str(len({t for _, ts, _ in struct for t, _, _ in ts})), "", "#C9A27A") + '</div>', unsafe_allow_html=True)
+    st.markdown(recap_cartes_html(struct, lib_n, libs) + recap_pc_html(struct, lib_n, libs, decoupe), unsafe_allow_html=True)
+    st.caption("Sur ordinateur : glissez le tableau à la souris ; mois, titres, essences et en-têtes restent figés.")
+    plat = []
+    for periode, titres, _ in struct:
+        for t, es, _ in titres:
+            for x in es:
+                plat.append({"Période": periode, "Titre": t, "Essence": x[0], lib_n: x[1], "Volume (m³)": x[2],
+                             **{l: v for l, v in zip(libs, x[3:])}})
+    if recap_pdf is not None:
+        st.markdown('<div class="m4-sec">Document PDF</div>', unsafe_allow_html=True)
+        mise = seg("Mise en page", ["Auto", "Portrait", "Paysage"], default="Auto", key="rc_pdf_ori",
+                   label_visibility="collapsed") or "Auto"
+        st.caption({"Auto": "Auto : portrait ou paysage, selon ce qui tient sur le moins de pages (plusieurs mois → souvent paysage).",
+                    "Portrait": "Portrait : un seul bloc de colonnes, A4 vertical.",
+                    "Paysage": "Paysage : mois côte à côte (2 ou 3 colonnes), A4 horizontal."}[mise])
+        filtres_pdf = " · ".join(x for x in (("Titre : " + ", ".join(titre)) if titre else "Tous titres",
+                                             ("Essence : " + ", ".join(essence)) if essence else "Toutes essences") if x)
+        periode_pdf = txt_periode
+        try:
+            pdf = recap_pdf.pdf_recap(struct, etape, lib_n, periode=periode_pdf, filtres=filtres_pdf,
+                                      etabli_par=st.session_state.get("utilisateur", {}).get("nom", ""),
+                                      orientation={"Auto": "auto", "Portrait": "portrait", "Paysage": "paysage"}[mise],
+                                      site=", ".join(sites))
+            st.download_button("Télécharger le PDF", pdf, file_name=f"recap_{etape.lower()}_{datetime.now(FUSEAU):%Y%m%d}.pdf",
+                               mime="application/pdf", type="primary", width="stretch", icon=":material/picture_as_pdf:", key="dl_recap_pdf")
+        except Exception as exc:
+            st.warning(f"PDF indisponible : {exc}")
+    telecharger(pd.DataFrame(plat), f"recap_{etape.lower()}.csv", "dl_recap")
+
+
 # ----- Vue 2 : Rapports ------------------------------------------------------
-TRI = {"Exploité": "billonne", "Abattu": "abattu", "Évacué": "evacue", "Usiné": "usine", "Perte": "perte", "A–Z": "nom"}
-MODES_RAPPORT = ["Synthèse", "Évacuation"]
-MODE_CHANTIER = "Rapport de chantier"   # rapport Word complet d'un titre (Traçabilité, Administration)
+TRI = {"Abattu": "abattu", "Exploité": "billonne", "Évacué": "evacue", "Exporté": "exporte", "Usiné": "usine", "A–Z": "nom"}
+MODES_RAPPORT = ["Synthèse", "Récap", "Évacuation"]
+MODE_CHANTIER = "Rapport chantier"   # rapport Word complet d'un titre (Traçabilité, Administration)
 
 
 def vue_rapports(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list):
@@ -2942,6 +3369,8 @@ def vue_rapports(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list)
             " text-align:center; line-height:1.15 !important; }</style>")
     mode = seg("Rapport", modes, default="Synthèse", key="rap_mode",
                                 label_visibility="collapsed") or "Synthèse"
+    if mode == "Récap":
+        return vue_recap(titre, essence)
     if mode == "Évacuation":
         return rapport_evacuation(ev)
     if mode == MODE_CHANTIER:
@@ -2952,6 +3381,8 @@ def vue_rapports(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list)
     par = "essence" if regroupe == "Essence" else "titre"
     autre = "titre" if par == "essence" else "essence"
     filtre = ""   # le filtrage par titre / essence se fait une seule fois, en haut de page
+    if st.session_state.get("rap_tri") not in TRI:       # ancien choix (« Perte ») : retour au tri par défaut
+        st.session_state.pop("rap_tri", None)
     tri = seg("Trier par", list(TRI), default="Exploité", key="rap_tri",
                                label_visibility="collapsed") or "Exploité"
     cle_tri = TRI[tri]
@@ -2990,8 +3421,8 @@ def vue_rapports(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list)
         st.info(f"{len(lignes)} lignes — les {MAX_CARTES} premières sont affichées. Utilisez le filtre.")
     def _ligne_export(nom, d):
         return {"Essence" if par == "essence" else "Titre": nom, "Abattu (m³)": d["abattu"],
-                "Exploité (m³)": d["billonne"], "Abandon (m³)": d["abandon"], "Perte (m³)": d["perte"],
-                "Évacué (m³)": d["evacue"], "Usiné (m³)": d["usine"]}
+                "Exploité (m³)": d["billonne"], "Évacué (m³)": d["evacue"], "Exporté (m³)": d["exporte"],
+                "Usiné (m³)": d["usine"], "Abandon (m³)": d["abandon"]}
     export = pd.DataFrame([_ligne_export(n, d) for n, d in lignes] + [_ligne_export("TOTAL", totaux(df_sel))])
     telecharger(export, f"rapport_{par}.csv", f"dl_{par}")
 
@@ -3793,6 +4224,110 @@ def lv_vises(jetons, filles: dict) -> list[str]:
     return res
 
 
+def _cle_scan_lv(texte) -> str:
+    """Même règle que les applications PC et synchro_scans_lv.py : « LV-0210 » et « 210 » donnent 210."""
+    t = re.sub(r"[^0-9A-Za-z]", "", str(texte or "")).upper()
+    if t.startswith("LV"):
+        t = t[2:]
+    return t.lstrip("0") or t
+
+
+@st.cache_data(ttl=TTL_DONNEES, show_spinner=False)
+def scans_du_lv(numero: str, genre: str = "LV") -> list[dict] | None:
+    """Liens Drive des scans d'un LV (genre « LV ») ou d'un carnet DF10 (genre « DF10 ») dans mobile_lv_scans.
+    None = index absent (fonction non installée), [] = aucun scan."""
+    cle = _cle_scan_lv(numero) if genre == "LV" else (re.sub(r"\D", "", str(numero).split("/")[0]).lstrip("0"))
+    if not cle:
+        return []
+    try:
+        return q("SELECT nom_fichier, lien, modifie FROM public.mobile_lv_scans WHERE genre = %s AND lv_cle = %s ORDER BY nom_fichier",
+                 [genre, cle])
+    except Exception:
+        journal.warning("mobile_lv_scans indisponible (synchro_scans_lv.py jamais lancé ?)")
+        return None
+
+
+def bloc_scan_lv(numero: str, cle_widget: str = "", genre: str = "LV") -> None:
+    """Petit bouton discret « Scan » (icône document) qui ouvre le PDF dans Google Drive ; rien d'affiché s'il n'y a pas de scan.
+    L'accès au PDF est réglé par le partage Drive (compte autorisé + réseau requis)."""
+    scans = scans_du_lv(numero, genre)
+    if not scans:
+        return
+    nom = "LV" if genre == "LV" else "DF10"
+    for i, sc in enumerate(scans[:3]):
+        lib = f"Scan {nom} {numero}" if len(scans) == 1 else f"Scan : {sc['nom_fichier']}"
+        st.link_button(lib, sc["lien"], icon=":material/description:", type="tertiary", key=f"scan_{cle_widget}_{genre}_{numero}_{i}",
+                       help=f"Lire le scan du {nom} dans Google Drive (compte autorisé et réseau requis)")
+
+
+def boutons_scans(elements: list[tuple[str, str]], cle_widget: str) -> None:
+    """Rangée de vrais boutons (2 par ligne) « Scan DF10 77927 » / « Scan LV 210 » ; un élément = (genre, numéro).
+    N'affiche que les scans présents dans le Drive."""
+    pretes = []
+    for genre, numero in elements:
+        scans = scans_du_lv(numero, genre)
+        nom = "LV" if genre == "LV" else "DF10"
+        for i, sc in enumerate((scans or [])[:2]):
+            suffixe = f" ({i + 1})" if len(scans) > 1 else ""
+            pretes.append((f"Scan {nom} {numero}{suffixe}", sc["lien"], f"scan_{cle_widget}_{genre}_{numero}_{i}", nom))
+    if not pretes:
+        return
+    tuiles = []
+    for i, (lib, lien, cle, nom) in enumerate(pretes):
+        numero = lib.split(" ", 2)[2] if lib.count(" ") >= 2 else lib
+        tuiles.append(
+            f'<a class="m4-scan {nom.lower()}" href="{e(lien)}" target="_blank" rel="noopener noreferrer" style="animation-delay:{i * 70}ms" '
+            f'title="Lire le scan du {nom} dans Google Drive (compte autorisé et réseau requis)" aria-label="{e(lib)}">'
+            f'<span class="m4-scan-i"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h4"/></svg><i></i></span>'
+            f'<span class="m4-scan-t"><small>Scan {e(nom)}</small><b>{e(numero)}</b></span>'
+            f'<span class="m4-scan-g"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg></span></a>')
+    st.markdown('<div class="m4-scans">' + "".join(tuiles) + "</div>", unsafe_allow_html=True)
+
+
+def bloc_scans_fiche(grume: str, lignes: list, exacts=None) -> None:
+    """Dans la fiche d'une grume : boutons discrets vers le scan du DF10 (carnet) et vers le scan de chaque LV qui porte ses billes.
+    Les LV des billes recherchées passent en premier ; au plus 6 boutons LV."""
+    carnet = str(grume).split("/")[0].strip()
+    ex = {str(x).strip().upper() for x in (exacts or []) if str(x).strip()}
+    lvs, vus = [], set()
+    for r in sorted(lignes, key=lambda r: not any(str(r.get(c) or "").strip().upper() in ex for c in ("df10", "code_barre", "sequence", "numero_lv"))):
+        lv = str(r.get("numero_lv") or "").strip()
+        if lv and _cle_scan_lv(lv) not in vus:
+            vus.add(_cle_scan_lv(lv))
+            lvs.append(lv)
+    a_df10 = bool(scans_du_lv(carnet, "DF10"))
+    lv_ok = [lv for lv in lvs[:6] if scans_du_lv(lv, "LV")]
+    if not a_df10 and not lv_ok:
+        return
+    with st.container(key=f"scans_{grume}"):
+        boutons_scans(([("DF10", carnet)] if a_df10 else []) + [("LV", lv) for lv in lv_ok], f"fiche_{grume}")
+
+
+@st.cache_data(ttl=TTL_DONNEES, show_spinner=False)
+def _etat_index_scans():
+    """(nombre de scans LV indexés, date de la dernière synchronisation Drive) ; None si l'index n'existe pas."""
+    try:
+        r = q("SELECT count(*) AS n, max(maj_le) AS maj FROM public.mobile_lv_scans WHERE genre = 'LV'")
+        return int(r[0]["n"]), r[0]["maj"]
+    except Exception:
+        return None
+
+
+def _legende_scan_absent(num: str) -> None:
+    """Dit pourquoi aucun bouton « Scan LV » n'apparaît : index absent, vide, ou scan pas encore synchronisé depuis le Drive."""
+    if scans_du_lv(num, "LV"):
+        return
+    etat = _etat_index_scans()
+    if etat is None:
+        txt = "Index des scans non installé (synchro_scans_lv.py jamais lancé)."
+    else:
+        n, maj = etat
+        quand = maj.astimezone(FUSEAU).strftime("%d/%m à %H:%M") if maj else "date inconnue"
+        txt = (f"Aucun scan trouvé pour ce LV. Index des scans synchronisé le {quand} ({n} scan(s)) : "
+               "si le fichier est déjà dans le Drive, relancer la synchronisation des scans sur le PC (son nom doit contenir le N° du LV).")
+    st.caption(txt)
+
+
 def carte_lv(jeton: str):
     billes = _billes_du_lv(jeton)
     if not billes:
@@ -3843,6 +4378,362 @@ def carte_lv(jeton: str):
                     f'<tbody>{lignes}</tbody></table></div>', unsafe_allow_html=True)
         if len(billes) > 80:
             st.caption(f"{len(billes) - 80} bille(s) de plus dans ce LV : voir les fiches des grumes.")
+        boutons_scans([("LV", num)], f"carte_{jeton}")
+        _legende_scan_absent(num)
+
+
+RE_REFERENCE = re.compile(r"^[A-Z]{2,4}-\d{8}-\d{4}-[0-9A-F]{3}$")
+RE_QR_BORDEREAU = re.compile(r"([^\s|,;]+)\|\d+\|\d+(?:[.,]\d+)?\|[^\r\n]*")   # « REF|nb|volume|camion ou site » lu dans le QR d'un bordereau
+
+
+def _extraire_references(texte: str) -> tuple[list[str], str]:
+    """Sépare les références de chargement (saisies ou lues dans le QR d'un bordereau « EV-…|3|8.089|CAMION ») du reste de la saisie."""
+    refs, reste = [], []
+    texte = texte or ""
+    for m in RE_QR_BORDEREAU.finditer(texte):   # le QR d'un chargement Forêt→Rupture porte le N° LV (référence libre)
+        ref = m.group(1).strip().upper()
+        if ref not in refs:
+            refs.append(ref)
+    texte = RE_QR_BORDEREAU.sub(" ", texte)
+    for t in re.split(r"[\s,;]+", texte.strip()):
+        if not t:
+            continue
+        tete = t.split("|")[0].strip().upper()
+        if RE_REFERENCE.match(tete):
+            if tete not in refs:
+                refs.append(tete)
+        else:
+            reste.append(t.split("|")[0] if "|" in t else t)
+    return refs, " ".join(reste)
+
+
+def _ouvrir_billes_chargement(billes: list[str]):
+    st.session_state["saisie_auto"] = "\n".join(billes)
+    st.session_state["recherche_active"] = (MODE_AUTO, st.session_state["saisie_auto"])
+    st.session_state["rech_nb"] = MAX_GRUMES_RECHERCHE
+
+
+def _volume_billes(df10s: list[str]) -> float:
+    if not df10s:
+        return 0.0
+    try:
+        lignes = q("SELECT COALESCE(SUM(volume),0) AS v FROM billonnage WHERE UPPER(TRIM(df10)) = ANY(%s)", [[d.upper() for d in df10s]])
+        return float(lignes[0]["v"])
+    except Exception:
+        return 0.0
+
+
+def _carte_pointage(r: dict, d: dict):
+    """Résumé d'un pointage physique du parc (rapport envoyé par le terrain)."""
+    en, bi = d.get("en_tete") or {}, d.get("bilan") or {}
+    manq, hors, inc = bi.get("manquantes") or [], bi.get("hors") or [], bi.get("inconnues") or []
+    st.markdown(f'<div class="m4-fiche-t"><b>📋 {e(r["reference"])}</b>{badge(r["statut"] or "Émis", "neutral")}</div>'
+                f'<div class="m4-fiche-s">Pointage du parc · {e(en.get("perimetre_texte") or "")} · {e(r["le"])} · pointé par '
+                f'<b>{e(en.get("etabli_par") or r["nom_affiche"])}</b></div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-kpis three">' + kpi("Attendues", str(d.get("attendues") or 0), "") + kpi("Trouvées", str(len(bi.get("trouvees") or [])), "")
+                + kpi("Manquantes", str(len(manq)), "", couleur="#B94A44" if manq else "#2D6A4F") + '</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m4-kpis three">' + kpi("Hors périmètre", str(len(hors)), "") + kpi("Inconnues", str(len(inc)), "")
+                + kpi("Volume manquant", fr(_volume_billes(manq)), "m³") + '</div>', unsafe_allow_html=True)
+    ecarts = pd.DataFrame(
+        [{"Statut": "MANQUANTE", "DF10": x, "Situation (terrain)": ""} for x in manq]
+        + [{"Statut": "HORS PÉRIMÈTRE", "DF10": (h.get("df10") if isinstance(h, dict) else h), "Situation (terrain)": (h.get("situation") if isinstance(h, dict) else "")} for h in hors]
+        + [{"Statut": "CODE INCONNU", "DF10": x, "Situation (terrain)": ""} for x in inc],
+        columns=["Statut", "DF10", "Situation (terrain)"])
+    if not ecarts.empty:
+        st.dataframe(ecarts.head(200), hide_index=True, width="stretch")
+        st.download_button("Télécharger les écarts (CSV)", ecarts.to_csv(sep=";", index=False).encode("utf-8-sig"),
+                           file_name=f"{r['reference']}_ecarts.csv", mime="text/csv", width="stretch",
+                           key=f"pt_csv_{r['reference']}", icon=":material/table_view:")
+    else:
+        st.caption("Aucun écart : toutes les billes attendues ont été trouvées.")
+
+
+def carte_chargement(ref: str) -> bool:
+    """Fiche d'un chargement retrouvé par sa référence (scan du QR du bordereau). False si aucun export ne porte cette référence."""
+    try:
+        lignes = requete("SELECT reference, genre, to_char(cree_le AT TIME ZONE 'Africa/Douala','DD/MM/YYYY HH24:MI') AS le, "
+                         "nom_affiche, contrat, destination, chauffeur, camion, essence, nb, volume, billes, statut, donnees "
+                         "FROM public.mobile_exports WHERE reference = %s", (ref,))
+    except Exception:
+        lignes = []
+    if not lignes:
+        return False
+    r = lignes[0]
+    d = r["donnees"] or {}
+    en = d.get("en_tete") or {}
+    if r["genre"] == "pointage":
+        with st.container(border=True):
+            _carte_pointage(r, d)
+        return True
+    genre = {"camion": "Négoce", "foret": "Forêt → Rupture", "usine": "Parc usine"}.get(r["genre"], r["genre"])
+    icone = {"camion": "🚚", "foret": "🌲"}.get(r["genre"], "🏭")
+    cible = r["destination"] if r["genre"] in ("camion", "foret") else r["contrat"]
+    with st.container(border=True):
+        st.markdown(f'<div class="m4-fiche-t"><b>{icone} {e(r["reference"])}</b>{badge(r["statut"] or "Émis", "neutral")}</div>'
+                    f'<div class="m4-fiche-s">{e(genre)} · {e(r["le"])} · établi par <b>{e(en.get("etabli_par") or r["nom_affiche"])}</b></div>',
+                    unsafe_allow_html=True)
+        info = [("Destination" if r["genre"] in ("camion", "foret") else "Contrat", cible), ("Chauffeur", r["chauffeur"]),
+                ("Camion", r["camion"]), ("Remorque", en.get("remorque")), ("Téléphone", en.get("telephone"))]
+        st.markdown('<div class="m4-fiche-s">' + " · ".join(f"{e(k)} <b>{e(v)}</b>" for k, v in info if v) + "</div>", unsafe_allow_html=True)
+        st.markdown(f'<div class="m4-kpis">{kpi("Billes", str(r["nb"]), "")}{kpi("Volume", fr(r["volume"]), "m³")}</div>', unsafe_allow_html=True)
+        bl = d.get("billes") or []
+        if bl:
+            lignes_h = "".join(
+                f'<tr><td><b>{e(b.get("df10"))}</b></td><td>{e(b.get("code_barre") or "")}</td><td>{e(str(b.get("essence") or "")[:3])}</td>'
+                f'<td style="text-align:right">{fr(b.get("volume") or 0)}</td></tr>' for b in bl[:60])
+            st.markdown('<div style="overflow-x:auto"><table class="m4-lv-t"><thead><tr><th>DF10</th><th>CB</th><th>Ess.</th><th>m³</th></tr></thead>'
+                        f'<tbody>{lignes_h}</tbody></table></div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<div style="font-size:.78rem;line-height:1.6">' + ", ".join(e(x) for x in r["billes"]) + "</div>", unsafe_allow_html=True)
+        st.button("Voir la traçabilité de ces billes", key=f"ch_trac_{ref}", icon=":material/account_tree:", width="stretch",
+                  on_click=_ouvrir_billes_chargement, args=(list(r["billes"]),))
+    return True
+
+
+CSS_RECHERCHE = """
+<style>
+@keyframes m4-pulse{ 0%{ box-shadow:0 0 0 0 rgba(64,145,108,.55), 0 8px 18px rgba(45,106,79,.4); } 100%{ box-shadow:0 0 0 14px rgba(64,145,108,0), 0 8px 18px rgba(45,106,79,.4); } }
+@keyframes m4-lueur{ 0%{ background-position:-300px 0; } 100%{ background-position:300px 0; } }
+.st-key-rech_barre{ position:relative; display:flex; flex-direction:column-reverse; gap:0 !important; margin:.1rem 0 .4rem; }
+.st-key-rech_barre [data-testid="stElementContainer"], .st-key-rech_barre [data-testid="stTextArea"], .st-key-rech_barre [data-testid="stTextArea"] > div{ position:static !important; overflow:visible !important; }
+.st-key-rech_barre [data-testid="stTextAreaRootElement"], .st-key-rech_barre [data-baseweb="textarea"]{ height:58px; min-height:0; border-radius:29px !important; background-color:var(--surface) !important;
+  border:1.5px solid color-mix(in srgb, var(--accent2) 28%, var(--border)) !important; box-shadow:0 1px 2px rgba(18,53,36,.06), 0 10px 26px rgba(18,53,36,.10);
+  transition:height .3s cubic-bezier(.2,.8,.2,1), border-color .2s, box-shadow .2s, border-radius .3s; overflow:hidden;
+  background-image:url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2340916C' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-4-4'/%3E%3C/svg%3E");
+  background-repeat:no-repeat; background-position:1.05rem 1rem; background-size:1.45rem; }
+.st-key-rech_barre [data-testid="stTextAreaRootElement"]:focus-within, .st-key-rech_barre [data-baseweb="textarea"]:focus-within{ height:138px; border-radius:26px !important; border-color:var(--accent2) !important;
+  box-shadow:0 0 0 5px color-mix(in srgb, var(--accent2) 22%, transparent), 0 14px 30px rgba(18,53,36,.14); }
+.st-key-rech_barre [data-testid="stTextArea"] *{ background-color:transparent !important; }
+.st-key-rech_barre [data-testid="stTextArea"] [data-testid="stTextAreaRootElement"]{ background-color:var(--surface) !important; }
+.st-key-rech_barre textarea{ min-height:0 !important; height:100% !important; background:transparent !important; resize:none; font-size:1rem !important; line-height:1.45;
+  padding:1rem 4.6rem 1rem 3.4rem !important; }
+.st-key-rech_barre textarea::placeholder{ color:var(--muted); opacity:.8; }
+.st-key-rech_barre [data-testid="InputInstructions"]{ display:none !important; }
+/* bouton scanner : pastille ronde qui pulse, à droite de la pilule (le composant de scan reste l'expander d'origine) */
+.st-key-rech_barre [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; border-radius:0 !important; overflow:visible; }
+.st-key-rech_barre [data-testid="stExpander"] details{ border:0 !important; position:static; }
+.st-key-rech_barre [data-testid="stExpander"] summary{ position:absolute !important; top:7px; right:8px; width:44px; height:44px; padding:0 !important; border-radius:50% !important;
+  background:linear-gradient(135deg,#2D6A4F,#52B788) !important; z-index:5; list-style:none; cursor:pointer; animation:m4-pulse 1.9s ease-out infinite;
+  background-image:url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16'/%3E%3C/svg%3E"), linear-gradient(135deg,#2D6A4F,#52B788) !important;
+  background-repeat:no-repeat !important; background-position:center !important; background-size:23px, 100% !important; transition:transform .15s; }
+.st-key-rech_barre [data-testid="stExpander"] summary > *{ display:none !important; }
+.st-key-rech_barre [data-testid="stExpander"] summary:active{ transform:scale(.92); }
+.st-key-rech_barre [data-testid="stExpander"] details[open] summary{ animation:none; box-shadow:0 8px 18px rgba(45,106,79,.4); }
+.st-key-rech_barre [data-testid="stExpander"] details[open] > div{ margin-top:.7rem; padding:.9rem; border-radius:22px; background:var(--surface);
+  border:1px solid color-mix(in srgb, var(--border) 70%, transparent); box-shadow:0 12px 28px rgba(18,53,36,.12); }
+/* squelettes de chargement */
+.m4-sk{ border-radius:22px; background:linear-gradient(90deg, color-mix(in srgb, var(--soft) 90%, transparent) 0, color-mix(in srgb, var(--surface) 85%, transparent) 150px, color-mix(in srgb, var(--soft) 90%, transparent) 300px);
+  background-size:600px 100%; animation:m4-lueur 1.3s linear infinite; }
+.m4-sk-wrap{ display:flex; flex-direction:column; gap:12px; margin:.6rem 0; }
+.m4-sk-tuile{ height:84px; background-color:var(--deep); background-image:linear-gradient(90deg, rgba(255,255,255,0) 0, rgba(255,255,255,.12) 150px, rgba(255,255,255,0) 300px); background-size:600px 100%; animation:m4-lueur 1.3s linear infinite; border-radius:22px; }
+.m4-sk-carte{ height:132px; border:1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.m4-sk-etat{ display:flex; align-items:center; gap:.6rem; font-size:.84rem; font-weight:600; color:var(--accent); }
+.m4-sk-etat i{ width:9px; height:9px; border-radius:50%; background:var(--accent2); animation:m4-pulse 1.2s ease-out infinite; }
+@media (prefers-reduced-motion:reduce){ .m4-sk, .m4-sk-tuile, .st-key-rech_barre [data-testid="stExpander"] summary{ animation:none !important; } }
+</style>
+"""
+
+SQUELETTE = ('<div class="m4-sk-wrap"><div class="m4-sk-etat"><i></i>Recherche en cours…</div><div class="m4-sk-tuile"></div>'
+             '<div class="m4-sk m4-sk-carte"></div><div class="m4-sk m4-sk-carte"></div></div>')
+
+
+JS_RECH_AUTO = r"""<script>
+(function(){
+  if (window.__m4auto) return; window.__m4auto = true;
+  let t = null;
+  document.addEventListener('input', function(ev){
+    const ta = ev.target;
+    if (!ta || ta.tagName !== 'TEXTAREA' || !ta.closest || !ta.closest('.st-key-rech_barre')) return;
+    clearTimeout(t);
+    t = setTimeout(function(){
+      if (!document.body.contains(ta) || !ta.value.trim()) return;
+      ta.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, which:13, ctrlKey:true, bubbles:true, cancelable:true}));
+    }, 900);
+  }, true);
+})();
+</script>"""
+
+CSS_RESULTATS = """
+<style>
+@keyframes m4-entre{ from{ opacity:0; transform:translateY(12px); } to{ opacity:1; transform:none; } }
+@keyframes m4-halo{ 0%{ box-shadow:0 0 0 0 color-mix(in srgb, var(--accent2) 55%, transparent); } 100%{ box-shadow:0 0 0 12px transparent; } }
+@keyframes m4-trace{ from{ transform:scaleY(0); } to{ transform:scaleY(1); } }
+/* pastilles de reconnaissance */
+.m4-pas{ display:flex; flex-wrap:wrap; gap:8px; margin:.7rem 0 .2rem; }
+.m4-pa{ --k:var(--accent2); display:inline-flex; align-items:center; gap:7px; height:34px; padding:0 13px 0 6px; border-radius:999px; font-size:.82rem; font-weight:650;
+  background:color-mix(in srgb, var(--k) 13%, var(--surface)); color:color-mix(in srgb, var(--k) 62%, var(--text)); border:1px solid color-mix(in srgb, var(--k) 30%, transparent);
+  animation:m4-entre .4s cubic-bezier(.2,.8,.2,1) both; max-width:100%; }
+.m4-pa small{ font-size:.58rem; font-weight:800; letter-spacing:.09em; text-transform:uppercase; height:22px; padding:0 8px; border-radius:11px; display:inline-flex; align-items:center;
+  background:var(--k); color:#fff; }
+.m4-pa span{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.m4-pa.df10{ --k:#2D6A4F; } .m4-pa.bille{ --k:#1F6F8B; } .m4-pa.cb{ --k:#A8761B; } .m4-pa.lv{ --k:#6B46A8; } .m4-pa.bord{ --k:#8A5A44; } .m4-pa.seq{ --k:#4C7A2E; } .m4-pa.non{ --k:#B94A44; }
+/* tuile de synthèse + cartes de grume */
+.m4-rsum{ display:grid; grid-template-columns:repeat(4,1fr); gap:4px; text-align:center; padding:1rem .6rem; margin:.7rem 0 .9rem; border-radius:24px; color:#fff;
+  background:repeating-radial-gradient(circle at 108% 120%, rgba(255,255,255,.06) 0 2px, transparent 2px 12px), linear-gradient(135deg,#123524,#2D6A4F);
+  box-shadow:0 16px 34px rgba(18,53,36,.26); animation:m4-entre .5s cubic-bezier(.2,.8,.2,1) both; }
+.m4-rsum b{ display:block; font-family:'Space Grotesk','Inter',sans-serif; font-size:1.5rem; line-height:1.1; font-variant-numeric:tabular-nums; }
+.m4-rsum span{ font-size:.6rem; letter-spacing:.1em; text-transform:uppercase; color:#B7E4C7; font-weight:700; }
+.m4-rcarte{ border-radius:22px; padding:.9rem 1rem .95rem; margin:.1rem 0 .6rem; background:var(--surface); border:1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  box-shadow:0 1px 2px rgba(18,53,36,.05), 0 12px 28px rgba(18,53,36,.09); animation:m4-entre .5s cubic-bezier(.2,.8,.2,1) both; }
+.m4-rc-h{ display:flex; align-items:center; gap:.7rem; }
+.m4-rc-p{ width:42px; height:42px; border-radius:14px; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:800; font-size:1.05rem; flex:none;
+  font-family:'Space Grotesk','Inter',sans-serif; }
+.m4-rc-n{ flex:1; min-width:0; display:flex; flex-direction:column; }
+.m4-rc-n b{ font-family:'Space Grotesk','Inter',sans-serif; font-size:1.08rem; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.m4-rc-n span{ font-size:.76rem; color:var(--muted); }
+.m4-rc-v{ display:flex; align-items:baseline; gap:.4rem; margin-top:.65rem; }
+.m4-rc-v b{ font-family:'Space Grotesk','Inter',sans-serif; font-size:1.9rem; letter-spacing:-.02em; color:var(--text); font-variant-numeric:tabular-nums; }
+.m4-rc-v span{ font-size:.85rem; color:var(--muted); }
+.m4-rc-b{ display:flex; gap:2px; height:9px; border-radius:5px; overflow:hidden; margin-top:.55rem; background:var(--soft); }
+.m4-rc-b i{ display:block; height:100%; transform-origin:left; animation:m4-barre .9s cubic-bezier(.2,.8,.2,1) both; }
+.m4-rc-l{ display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:.45rem; font-size:.7rem; color:var(--muted); }
+.m4-rc-l span::before{ content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--c); margin-right:5px; }
+@keyframes m4-barre{ from{ transform:scaleX(0); } to{ transform:scaleX(1); } }
+/* frise de parcours : points en dégradé, trait qui se dessine, étape en cours qui pulse */
+.m4-chaine{ padding:.3rem 0 0; }
+.m4-et{ animation:m4-entre .5s cubic-bezier(.2,.8,.2,1) both; }
+.m4-et:nth-child(2){ animation-delay:.08s; } .m4-et:nth-child(3){ animation-delay:.16s; } .m4-et:nth-child(4){ animation-delay:.24s; } .m4-et:nth-child(5){ animation-delay:.32s; }
+.m4-et:not(:last-child)::before{ width:3px; left:.9rem; border-radius:2px; transform-origin:top; animation:m4-trace .6s ease both;
+  background:linear-gradient(180deg,var(--accent2),color-mix(in srgb, var(--accent2) 35%, var(--border))); }
+.m4-et.vide:not(:last-child)::before, .m4-et.vide + .m4-et::before{ background:repeating-linear-gradient(180deg,var(--border) 0 5px,transparent 5px 9px); }
+.m4-et-pt{ background:linear-gradient(135deg,#2D6A4F,#52B788); box-shadow:0 6px 14px rgba(45,106,79,.32); font-size:.8rem; flex:0 0 2.2rem !important; height:2.2rem !important; color:#fff; }
+.m4-et-pt svg{ width:1.1rem; height:1.1rem; }
+.m4-et:not(:last-child)::before{ left:1.05rem !important; top:2.4rem !important; }
+.m4-et.vide .m4-et-pt{ color:var(--muted) !important; }
+.m4-et.ok:has(+ .m4-et.vide) .m4-et-pt, .m4-et.warn:has(+ .m4-et.vide) .m4-et-pt{ animation:m4-halo 1.6s ease-out infinite; }
+.m4-et-c{ padding:.55rem .8rem; margin-top:-.15rem; border-radius:16px; background:color-mix(in srgb, var(--surface) 90%, transparent); border:1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.m4-et.vide .m4-et-c{ background:transparent; border-style:dashed; opacity:.75; }
+.m4-et-t span{ padding:.12rem .55rem; border-radius:999px; background:var(--soft); color:var(--accent); font-weight:700; }
+.m4-et.warn .m4-et-t span{ background:color-mix(in srgb, var(--warn) 16%, var(--surface)); color:var(--warn); }
+.m4-et.bad .m4-et-t span{ background:color-mix(in srgb, var(--danger) 14%, var(--surface)); color:var(--danger); }
+@media (prefers-reduced-motion:reduce){ .m4-pa, .m4-rsum, .m4-rcarte, .m4-et, .m4-et::before, .m4-rc-b i, .m4-et-pt{ animation:none !important; } }
+/* rangée d'actions de la fiche : Partager (plein) + Position (verre) */
+[class*="st-key-acts_"]{ margin:.1rem 0 .7rem; }
+[class*="st-key-acts_"] [data-testid="stHorizontalBlock"]{ gap:.6rem !important; }
+[class*="st-key-acts_"] button, [class*="st-key-scans_"] a[data-testid^="stBaseLinkButton"]{ height:3.1rem; min-height:3.1rem !important; border-radius:999px !important; font-weight:700; gap:.45rem; }
+[class*="st-key-acts_"] button[data-testid="stBaseButton-primary"]{ background:linear-gradient(135deg,#2D6A4F,#40916C 55%,#52B788) !important; color:#fff !important; border:0 !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 12px 24px rgba(45,106,79,.38) !important; }
+[class*="st-key-acts_"] button[data-testid="stBaseButton-secondary"]{ background:color-mix(in srgb, var(--surface) 75%, transparent) !important; color:var(--accent) !important;
+  border:1.5px solid color-mix(in srgb, var(--accent2) 45%, transparent) !important; -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
+  box-shadow:0 8px 20px rgba(18,53,36,.12) !important; }
+[class*="st-key-acts_"] button p{ color:inherit !important; font-size:.92rem; }
+[class*="st-key-acts_"] button [data-testid="stIconMaterial"]{ font-size:1.3rem !important; color:inherit !important; }
+[class*="st-key-acts_"] button:active{ transform:scale(.95); }
+[class*="st-key-scans_"] a[data-testid^="stBaseLinkButton"]{ background:color-mix(in srgb, var(--soft) 80%, transparent) !important; border:1px solid color-mix(in srgb, var(--accent2) 30%, transparent) !important;
+  color:var(--accent) !important; box-shadow:0 6px 16px rgba(18,53,36,.08); }
+[class*="st-key-scans_"] a[data-testid^="stBaseLinkButton"] *{ color:var(--accent) !important; }
+/* frise ultra : progression, cartes en verre, étape en cours mise en lumière, trait qui coule */
+@keyframes m4-coule{ from{ background-position:0 0; } to{ background-position:0 40px; } }
+@keyframes m4-remplit{ from{ width:0; } }
+.m4-par{ padding:.2rem .15rem .9rem; }
+.m4-par-t{ display:flex; justify-content:space-between; align-items:baseline; margin-bottom:.45rem; }
+.m4-par-t b{ font-family:'Space Grotesk','Inter',sans-serif; font-size:1.05rem; letter-spacing:-.01em; }
+.m4-par-t span{ font-size:.74rem; font-weight:700; color:var(--accent); }
+.m4-par-b{ height:8px; border-radius:4px; background:var(--soft); overflow:hidden; }
+.m4-par-b i{ display:block; height:100%; border-radius:4px; background:linear-gradient(90deg,#2D6A4F,#52B788,#95D5B2); box-shadow:0 0 12px rgba(82,183,136,.6); animation:m4-remplit 1.1s cubic-bezier(.2,.8,.2,1) both; }
+.m4-et-pt{ flex:0 0 2.6rem !important; height:2.6rem !important; border-radius:16px !important; box-shadow:0 8px 20px rgba(45,106,79,.38), inset 0 1px 0 rgba(255,255,255,.3); }
+.m4-et-pt svg{ width:1.3rem; height:1.3rem; }
+.m4-et.warn .m4-et-pt{ background:linear-gradient(135deg,#B7791F,#E0A444) !important; box-shadow:0 8px 20px rgba(183,121,31,.38); }
+.m4-et.bad .m4-et-pt{ background:linear-gradient(135deg,#A8393A,#D9605C) !important; box-shadow:0 8px 20px rgba(185,74,68,.38); }
+.m4-et.vide .m4-et-pt{ border-radius:16px !important; box-shadow:none !important; }
+.m4-et:not(:last-child)::before{ left:1.25rem !important; top:2.9rem !important; width:3px !important; background:repeating-linear-gradient(180deg,var(--accent2) 0 6px,color-mix(in srgb, var(--accent2) 30%, transparent) 6px 12px) !important; animation:m4-coule 1.4s linear infinite, m4-trace .6s ease both; }
+.m4-et.vide:not(:last-child)::before, .m4-et.vide + .m4-et::before{ animation:none; background:repeating-linear-gradient(180deg,var(--border) 0 4px,transparent 4px 9px) !important; }
+.m4-et.vide:last-child::before{ display:none; }
+.m4-et-c{ border-radius:20px !important; padding:.7rem .9rem !important; -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
+  background:color-mix(in srgb, var(--surface) 82%, transparent) !important; box-shadow:0 1px 2px rgba(18,53,36,.05), 0 10px 24px rgba(18,53,36,.08); transition:transform .2s, box-shadow .2s; }
+.m4-et-c:active{ transform:scale(.99); }
+.m4-et.ok:has(+ .m4-et.vide) .m4-et-c, .m4-et.warn:has(+ .m4-et.vide) .m4-et-c{ border-color:var(--accent2) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--accent2) 18%, transparent), 0 14px 30px rgba(45,106,79,.2); }
+.m4-et.ok:has(+ .m4-et.vide) .m4-et-t::after{ content:"En cours"; order:3; font-size:.6rem; font-weight:800; letter-spacing:.1em; text-transform:uppercase; color:#fff;
+  background:linear-gradient(135deg,#2D6A4F,#52B788); padding:.15rem .5rem; border-radius:999px; }
+.m4-et-t{ font-family:'Space Grotesk','Inter',sans-serif; font-size:1rem; }
+@media (prefers-reduced-motion:reduce){ .m4-et:not(:last-child)::before, .m4-par-b i{ animation:none !important; } }
+/* tuiles de scan : feuille numérisée, ligne de lecture qui balaie, reflet qui passe, flèche d'ouverture */
+@keyframes m4-balaie{ 0%,100%{ top:12%; opacity:0; } 15%{ opacity:1; } 50%{ top:82%; opacity:1; } 65%{ opacity:0; } }
+@keyframes m4-reflet{ 0%,70%{ transform:translateX(-120%); } 100%{ transform:translateX(220%); } }
+.m4-scans{ display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:.6rem; margin:.1rem 0 .8rem; }
+.m4-scan{ --k:#2D6A4F; position:relative; overflow:hidden; display:flex; align-items:center; gap:.7rem; min-width:0; padding:.8rem .7rem .8rem .75rem; border-radius:22px; text-decoration:none !important;
+  color:var(--text) !important; -webkit-tap-highlight-color:transparent;
+  background:linear-gradient(135deg, color-mix(in srgb, var(--k) 16%, var(--surface)), color-mix(in srgb, var(--k) 5%, var(--surface)));
+  border:1px solid color-mix(in srgb, var(--k) 38%, transparent); box-shadow:0 1px 2px rgba(18,53,36,.06), 0 12px 26px color-mix(in srgb, var(--k) 20%, transparent);
+  transition:transform .18s cubic-bezier(.3,.7,.2,1), box-shadow .25s; animation:m4-entre .5s cubic-bezier(.2,.8,.2,1) both; }
+.m4-scan.lv{ --k:#6B46A8; }
+.m4-scan::after{ content:""; position:absolute; inset:0; width:45%; background:linear-gradient(100deg,transparent,rgba(255,255,255,.35),transparent); transform:translateX(-120%);
+  animation:m4-reflet 5s ease-in-out infinite; pointer-events:none; }
+.m4-scan:hover{ transform:translateY(-2px); box-shadow:0 2px 4px rgba(18,53,36,.08), 0 18px 34px color-mix(in srgb, var(--k) 32%, transparent); }
+.m4-scan:active{ transform:scale(.96); }
+.m4-scan-i{ position:relative; flex:none; width:42px; height:42px; border-radius:14px; display:flex; align-items:center; justify-content:center; overflow:hidden;
+  background:linear-gradient(145deg, var(--k), color-mix(in srgb, var(--k) 55%, #52B788)); box-shadow:0 8px 18px color-mix(in srgb, var(--k) 45%, transparent), inset 0 1px 0 rgba(255,255,255,.3); }
+.m4-scan-i svg{ width:22px; height:22px; fill:none; stroke:#fff; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+.m4-scan-i i{ position:absolute; left:6px; right:6px; height:2px; border-radius:2px; background:#fff; box-shadow:0 0 10px 2px rgba(255,255,255,.85); animation:m4-balaie 2.6s ease-in-out infinite; }
+.m4-scan-t{ flex:1; min-width:0; display:flex; flex-direction:column; line-height:1.15; }
+.m4-scan-t small{ white-space:nowrap; font-size:.58rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:color-mix(in srgb, var(--k) 70%, var(--text)); }
+.m4-scan-t b{ font-family:'Space Grotesk','Inter',sans-serif; font-size:1.12rem; letter-spacing:-.01em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); margin-top:.12rem; }
+.m4-scan-g{ position:absolute; top:8px; right:9px; width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; background:color-mix(in srgb, var(--k) 14%, transparent); transition:transform .2s, background .2s; }
+.m4-scan-g svg{ width:12px; height:12px; fill:none; stroke:var(--k); stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+.m4-scan:hover .m4-scan-g{ transform:translate(2px,-2px) rotate(8deg); background:color-mix(in srgb, var(--k) 26%, transparent); }
+@media (prefers-reduced-motion:reduce){ .m4-scan, .m4-scan::after, .m4-scan-i i{ animation:none !important; } }
+</style>
+"""
+
+def _nature_jeton(j: str, lv: set, intro: set, par_seq: set) -> tuple[str, str]:
+    """(classe CSS, libellé) d'un numéro saisi, d'après le résultat de la recherche."""
+    u = str(j).strip().upper()
+    if u in lv:
+        return "lv", "la LV"
+    if u in intro:
+        return "non", "Non reconnu"
+    if u in par_seq:
+        return "seq", "Séquence"
+    if "/" in u:
+        return ("bille", "Bille") if u.count("/") >= 2 else ("df10", "DF10")
+    return "cb", "Code barre"
+
+
+def pastilles_html(jetons, refs, refs_absentes, lv: list, intro: list, par_seq: list) -> str:
+    lv_s, in_s, sq_s = {x.upper() for x in lv}, {str(x).strip().upper() for x in intro}, {str(x).strip().upper() for x in par_seq}
+    vus, out = set(), []
+    for r in refs:
+        if r in vus:
+            continue
+        vus.add(r)
+        out.append(("non", "Introuvable", r) if r in refs_absentes else ("bord", "Bordereau", r))
+    for j in jetons:
+        u = str(j).strip().upper()
+        if not u or u in vus:
+            continue
+        vus.add(u)
+        c, lib = _nature_jeton(j, lv_s, in_s, sq_s)
+        out.append((c, lib, str(j).strip()))
+    plus = len(out) - 14
+    h = "".join(f'<div class="m4-pa {c}" style="animation-delay:{i * 45}ms"><small>{e(lib)}</small><span>{e(t)}</span></div>' for i, (c, lib, t) in enumerate(out[:14]))
+    if plus > 0:
+        h += f'<div class="m4-pa df10"><span>+ {plus} autres</span></div>'
+    return f'<div class="m4-pas">{h}</div>' if h else ""
+
+
+def carte_grume_html(grume: str, mere, lignes, st_g: str, genre: str, v_mere: float, v_filles: float, v_aban: float) -> str:
+    ess = str((mere or {}).get("essence") or "")
+    col = couleur_essence(ess) if ess else "#5A6F60"
+    exploite = max(v_filles - v_aban, 0.0)
+    perte = max(v_mere - v_filles, 0.0) if lignes else 0.0
+    base = max(v_mere, v_filles, 0.0001)
+    segs = [(exploite, col, "Exploité"), (v_aban, "#B94A44", "Abandon"), (perte, "#9AAA9F", "Perte")]
+    barre = "".join(f'<i style="flex:{max(v / base, 0):.4f};background:{c}"></i>' for v, c, _ in segs if v > 0.0005)
+    leg = "".join(f'<span style="--c:{c}">{n} {fr(v)} m³</span>' for v, c, n in segs if v > 0.0005)
+    titre = str((mere or {}).get("titre") or "")
+    date = f" · abattue le {mere['date']:%d/%m/%Y}" if mere and mere.get("date") else ""
+    badge_s = badge(st_g, genre)
+    return (f'<div class="m4-rcarte"><div class="m4-rc-h"><div class="m4-rc-p" style="background:{col}">{e(ess[:1].upper() or "?")}</div>'
+            f'<div class="m4-rc-n"><b>{e(grume)}</b><span>{e(ess.title() if ess else "Essence ?")} · {len(lignes)} bille(s){e(date)}</span></div>{badge_s}</div>'
+            f'<div class="m4-rc-v"><b>{fr(v_mere)}</b><span>m³ abattus{(" · " + e(titre)) if titre else ""}</span></div>'
+            f'<div class="m4-rc-b">{barre}</div><div class="m4-rc-l">{leg}</div></div>')
+
+
+def synthese_html(grumes: list, filles: dict, nb_lv: int) -> str:
+    nb_b = sum(len(filles.get(g, [])) for g in grumes)
+    vol = sum(float(r["volume"] or 0) for g in grumes for r in filles.get(g, []))
+    cases = [(str(len(grumes)), "Grumes"), (str(nb_b), "Billes"), (fr(vol, 1), "m³"), (str(nb_lv), "la LV")]
+    return '<div class="m4-rsum">' + "".join(f"<div><b>{v}</b><span>{l}</span></div>" for v, l in cases) + "</div>"
 
 
 def vue_recherche(seuil: float):
@@ -3850,32 +4741,55 @@ def vue_recherche(seuil: float):
                key="rech_mode", label_visibility="collapsed")
     if mode == MODE_CRIT:
         return recherche_criteres()
-    etiquette = "DF10, code barre, N° LV ou séquence"
-    exemple = "Ex. 54756/1\n53629/10/2\nCB123456\n2177766\nUn par ligne ou séparés par des virgules."
+    etiquette = "DF10, code barre, N° LV, séquence ou bordereau"
+    exemple = "Ex. 54756/1\n53629/10/2\nCB123456\n2177766\nEV-20261117-0241-A4C (bordereau)\nUn par ligne ou séparés par des virgules."
     aide = ("La page respecte l'ordre de saisie. Un DF10 de bille (53629/10/2) ouvre sa grume mère (53629/10). "
             "Un nombre seul (54756) ouvre toutes les grumes de ce carnet ; s'il ne correspond à aucun DF10, code barre ou LV, "
             "il est cherché comme FIN de séquence (« 457 » trouve 457, 1457, 20457…).")
     cle_saisie = "saisie_auto"
-    widget_scan_codebarre(cle_saisie, f"cam_rech_{MODE_AUTO}")
-    texte = st.text_area(etiquette, key=cle_saisie, height=90, placeholder=exemple, help=aide)
-    if st.button("Rechercher", type="primary", width="stretch", key="btn_rech"):
-        st.session_state["recherche_active"] = (MODE_AUTO, texte)
-        st.session_state["rech_nb"] = MAX_GRUMES_RECHERCHE
+    st.markdown(CSS_RECHERCHE, unsafe_allow_html=True)
+    with st.container(key="rech_barre"):
+        widget_scan_codebarre(cle_saisie, f"cam_rech_{MODE_AUTO}")        # avant la saisie : il peut y ajouter des codes
+        texte = st.text_area(etiquette, key=cle_saisie, height=68, label_visibility="collapsed",
+                             placeholder="DF10, code barre, la LV…")
+    with st.expander("Aide à la recherche", icon=":material/help:"):
+        st.caption("Un numéro par ligne ou séparés par des virgules. " + aide)
+    if texte.strip():                                     # recherche automatique : dès que la saisie est validée (pause de frappe, scan)
+        if st.session_state.get("recherche_active") != (MODE_AUTO, texte):
+            st.session_state["recherche_active"] = (MODE_AUTO, texte)
+            st.session_state["rech_nb"] = MAX_GRUMES_RECHERCHE
+    elif (st.session_state.get("recherche_active") or (None,))[0] == MODE_AUTO:
+        st.session_state.pop("recherche_active", None)    # champ vidé : retour à l'écran d'accueil
     actif = st.session_state.get("recherche_active")
     if not actif or actif[0] != MODE_AUTO or not actif[1].strip():
-        st.markdown('<div class="m4-vide">Saisissez ou scannez un ou plusieurs numéros, puis « Rechercher ».</div>',
+        st.markdown('<div class="m4-vide">Saisissez ou scannez un ou plusieurs numéros : la recherche part toute seule.</div>',
                     unsafe_allow_html=True)
         return
-    jetons = _jetons(actif[1])
+    refs, reste = _extraire_references(actif[1])
+    refs_absentes = [r for r in refs if not carte_chargement(r)]
+    if refs_absentes:
+        st.warning("Chargement introuvable : " + ", ".join(refs_absentes))
+    jetons = _jetons(reste)
+    if not jetons:
+        return
     codes, notes = set(), []
-    with st.spinner("Recherche…"):
+    zone_sq = st.empty()
+    zone_sq.markdown(SQUELETTE, unsafe_allow_html=True)
+    try:
         grumes, introuvables = trouver_grumes(jetons)
+        intro0 = list(introuvables)
         if introuvables:                                  # repli : le jeton est peut-être la fin d'une séquence
             g_seq, introuvables, codes, notes = trouver_par_sequence(introuvables)
             grumes = grumes + [g for g in g_seq if g not in grumes]
         plafond = st.session_state.get("rech_nb", MAX_GRUMES_RECHERCHE)
         affichees = grumes[:plafond]
         meres, filles = charger_fiches(affichees)
+    finally:
+        zone_sq.empty()
+    lv = lv_vises(jetons, filles)
+    par_seq = [x for x in intro0 if x not in introuvables]
+    st.markdown(pastilles_html(jetons, refs, refs_absentes, lv, introuvables, par_seq)
+                + synthese_html(affichees, filles, len(lv)), unsafe_allow_html=True)
     if introuvables:
         introuvables = _signaler_recenses_non_abattus(introuvables)
     if introuvables:
@@ -3887,7 +4801,6 @@ def vue_recherche(seuil: float):
     if len(grumes) > len(affichees):
         st.caption(f"{len(grumes)} grumes trouvées — {len(affichees)} affichées.")
     st.caption("Les lignes en gras correspondent exactement à ce que vous avez saisi.")
-    lv = lv_vises(jetons, filles)
     for j in lv:
         carte_lv(j)
     if lv:
@@ -4160,7 +5073,7 @@ def collecter_instantane() -> dict:
     """Toutes les données utiles à la consultation sans réseau (sans filtres : ils se règlent dans le fichier)."""
     df = charger_donnees()
     st_rows = [[r["essence"], r["titre"], _r(r["abattu"]), int(r["n_abattu"]), _r(r["billonne"]), int(r["n_billes"]),
-                _r(r["abandon"]), _r(r["evacue"]), _r(r["usine"]), int(r["n_usine"]), _r(r["perte_base"]),
+                _r(r["abandon"]), _r(r["evacue"]), _r(r["exporte"]), _r(r["usine"]), int(r["n_usine"]), _r(r["perte_base"]),
                 _r(r["perte_filles"]), int(r["n_grumes_b"])] for r in df.to_dict("records")]
     ev = charger_evac()
     ev_rows = [[r.essence, r.titre, None if pd.isna(r.date) else f"{r.date:%Y-%m-%d}",
@@ -4684,7 +5597,7 @@ def deja_exportees(df10s: list[str], ref_courante: str | None) -> dict:
         return {}
     try:
         lignes = requete("SELECT reference, genre, to_char(cree_le AT TIME ZONE 'Africa/Douala','DD/MM HH24:MI') AS le, "
-                         "nom_affiche, statut, billes FROM public.mobile_exports WHERE statut <> 'Annulé' AND billes && %s "
+                         "nom_affiche, statut, billes FROM public.mobile_exports WHERE statut <> 'Annulé' AND genre <> 'pointage' AND billes && %s "
                          "AND reference <> %s ORDER BY cree_le DESC LIMIT 200", (list(df10s), ref_courante or ""))
     except Exception:
         return {}
@@ -4837,7 +5750,7 @@ def vue_historique():
     if role_actuel() == "tracabilite":
         panneau_fichier_chargements()
     cle = st.text_input("Recherche", key="hx_q", placeholder="Ex. 53629/10/1 · 00813 · EV-2026… · contrat", label_visibility="collapsed").strip()
-    genre = seg("Genre", ["Tous", "Forêt → Rupture", "Négoce", "Parc usine"], default="Tous", key="hx_genre", label_visibility="collapsed")
+    genre = seg("Genre", ["Tous", "Forêt → Rupture", "Négoce", "Parc usine", "Pointage"], default="Tous", key="hx_genre", label_visibility="collapsed")
     w, p = ["TRUE"], []
     if genre == "Forêt → Rupture":
         w.append("genre = 'foret'")
@@ -4845,6 +5758,8 @@ def vue_historique():
         w.append("genre = 'camion'")
     elif genre == "Parc usine":
         w.append("genre = 'usine'")
+    elif genre == "Pointage":
+        w.append("genre = 'pointage'")
     if cle:
         w.append("(recherche LIKE %s OR reference ILIKE %s OR chauffeur ILIKE %s OR contrat ILIKE %s OR destination ILIKE %s OR camion ILIKE %s)")
         p += [f"%{cle.lower()}%"] + [f"%{cle}%"] * 5
@@ -4862,8 +5777,17 @@ def vue_historique():
     st.caption(f"{len(lignes)} export(s) — les 30 plus récents correspondant à la recherche.")
     peut_statut = role_actuel() == "tracabilite"
     for r in lignes:
-        icone = {"camion": "🚚", "foret": "🌲"}.get(r["genre"], "🏭")
+        icone = {"camion": "🚚", "foret": "🌲", "pointage": "📋"}.get(r["genre"], "🏭")
         cible = r["destination"] if r["genre"] in ("camion", "foret") else r["contrat"]
+        if r["genre"] == "pointage":
+            with st.expander(f"{icone} {r['reference']} · pointage du parc · {r['statut']}"):
+                _carte_pointage(r, r["donnees"] or {})
+                if peut_statut:
+                    choix = st.segmented_control("Statut", STATUTS, default=r["statut"], key=f"hx_st_{r['reference']}", label_visibility="collapsed")
+                    if choix and choix != r["statut"]:
+                        maj_statut(r["reference"], choix)
+                        st.rerun()
+            continue
         with st.expander(f"{icone} {r['reference']} · {r['nb']} billes · {r['statut']}"):
             st.markdown(f'<div class="m4-fiche-s">{e(r["le"])} · par <b>{e(r["nom_affiche"])}</b> · {fr(r["volume"])} m³'
                         + (f' · {e(cible)}' if cible else "") + (f' · {e(r["chauffeur"])} {e(r["camion"])}' if r["genre"] in ("camion", "foret") else "")
@@ -5035,8 +5959,18 @@ def _fo_retirer_codes():
 
 
 def _fo_vider():
-    st.session_state["fo_sel"] = []
-    st.session_state["fo_gen"] = st.session_state.get("fo_gen", 0) + 1
+    """Vide la liste de billes ET les champs du transport (N° LV, chauffeur, camion, site, observation)."""
+    ss = st.session_state
+    ss["fo_sel"] = []
+    ss["fo_gen"] = ss.get("fo_gen", 0) + 1
+    ss["fo_lv_nom"] = ""
+    ss["fo_chauf"] = None
+    ss["fo_camion"] = None
+    ss["fo_site_sel"] = None
+    ss["fo_site_txt"] = ""
+    ss["fo_obs"] = ""
+    ss["fo_ret_coll"] = ""
+    ss.pop("fo_stamp", None)
 
 
 def vue_chargement_foret():
@@ -5363,7 +6297,7 @@ def _destinations_connues() -> list[str]:
 
 def _fabriquer_terrain(code: str) -> bytes:
     donnees = terrain.construire_donnees(q, genere_par=st.session_state["utilisateur"]["nom"], camions=valeurs_transport("camion"),
-                                         chauffeurs=valeurs_transport("chauffeur"), destinations=_destinations_connues(),
+                                         chauffeurs=valeurs_transport("chauffeur"), destinations=_destinations_connues(), sites=liste_sites(),
                                          maintenant=datetime.now(),
                                          app_url=str(st.secrets.get("terrain", {}).get("app_url", "") or ""))
     return terrain.fabriquer_fichier(donnees, code)
@@ -5382,7 +6316,9 @@ def _controler_chargement_terrain(ch: dict) -> tuple[list[str], list[str]]:
             remarques.append(f"{d} : absente de la base")
         elif r["statut"].upper() == "ABANDON":
             remarques.append(f"{d} : en abandon")
-        elif "PARC DE RUPTURE" not in r["situation"].upper():
+        elif ch.get("genre") == "foret" and r["situation"].upper() not in ("PARC FORÊT", "PARC FORET"):
+            remarques.append(f"{d} : n'est plus au parc forêt (« {r['situation'] or '—'} »)")
+        elif ch.get("genre") != "foret" and "PARC DE RUPTURE" not in r["situation"].upper():
             remarques.append(f"{d} : situation actuelle « {r['situation'] or '—'} »")
     deja = deja_exportees(df10s, ch["reference"])
     for d, v in deja.items():
@@ -5390,23 +6326,24 @@ def _controler_chargement_terrain(ch: dict) -> tuple[list[str], list[str]]:
     return [], remarques
 
 
-def vue_terrain():
-    st.markdown("Le **mode terrain** fonctionne **sans réseau** sur le téléphone : scan des billes, traçabilité, composition "
-                "des chargements et bordereau. Vous lui donnez ses données (fichier chiffré, valable "
-                f"**{terrain.VALIDITE_JOURS} jours**) et vous récupérez les chargements qu'il a enregistrés.")
-    url = str(st.secrets.get("terrain", {}).get("url", "") or "")
-    if url:
-        st.markdown(f'<div class="m4-fiche-s">Page terrain : <a href="{e(url)}" target="_blank">{e(url)}</a></div>', unsafe_allow_html=True)
+def _code_terrain() -> str:
+    try:
+        return str(st.secrets.get("terrain", {}).get("code", "") or "")
+    except Exception:
+        return ""
+
+
+def _preparer_terrain():
     st.markdown('<div class="m4-sec">1 · Données pour le téléphone</div>', unsafe_allow_html=True)
-    code = st.text_input("Code d'accès du fichier", type="password", key="tr_code", max_chars=60,
-                         placeholder="6 caractères au moins : à communiquer aux utilisateurs du terrain")
-    erreur = terrain.code_acces_valide(code) if code else None
+    code = _code_terrain()
+    erreur = terrain.code_acces_valide(code) if code else "Aucun code d'accès défini : ajoutez-le dans les Secrets ([terrain] code)."
     if erreur:
         st.warning(erreur)
-    st.caption("Sans ce code, le fichier ne montre rien. Il contient abattage, billonnage, inventaire et production : "
-               "les mêmes données pour tous les utilisateurs.")
+    else:
+        st.caption("Le fichier est chiffré avec le code d'accès défini dans les Secrets ([terrain] code). Il contient abattage, "
+                   "billonnage, inventaire et production : les mêmes données pour tous les utilisateurs du terrain.")
     if st.button("Préparer le fichier terrain", type="primary", width="stretch", icon=":material/cloud_download:", key="tr_go",
-                 disabled=not code or bool(erreur)):
+                 disabled=bool(erreur)):
         with st.spinner("Collecte et chiffrement…"):
             try:
                 octets = _fabriquer_terrain(code)
@@ -5426,7 +6363,24 @@ def vue_terrain():
         bouton_partager_fichier(octets, nom, "application/octet-stream", "Mich4Track : données du mode terrain")
         st.caption(f"Valable jusqu'au {limite:%d/%m/%Y à %H:%M}. Passé ce délai, la page terrain refuse de s'ouvrir : "
                    "préparez-en un nouveau.")
-    st.markdown('<div class="m4-sec" style="margin-top:1rem">2 · Chargements revenus du terrain</div>', unsafe_allow_html=True)
+
+
+def vue_terrain():
+    st.markdown("Le **mode terrain** fonctionne **sans réseau** sur le téléphone : scan des billes, traçabilité, composition "
+                "des chargements (Négoce et Forêt → Rupture), pointage du parc et bordereau. Vous lui donnez ses données (fichier chiffré, valable "
+                f"**{terrain.VALIDITE_JOURS} jours**) et vous récupérez les chargements qu'il a enregistrés.")
+    url = str(st.secrets.get("terrain", {}).get("url", "") or "")
+    if url:
+        st.markdown(f'<div class="m4-fiche-s">Page terrain : <a href="{e(url)}" target="_blank">{e(url)}</a></div>', unsafe_allow_html=True)
+    if est_admin():
+        _preparer_terrain()
+    else:
+        st.markdown('<div class="m4-sec">1 · Données pour le téléphone</div>', unsafe_allow_html=True)
+        st.caption("Le fichier de données du téléphone est préparé par l'administrateur, qui vous communique le code d'accès.")
+    if not est_admin() and role_actuel() not in ("parc", "tracabilite", "chantier"):
+        st.caption("L'import des chargements du terrain est réservé aux profils Parc, Traçabilité et Chantier.")
+        return
+    st.markdown('<div class="m4-sec" style="margin-top:1rem">2 · Chargements et pointages revenus du terrain</div>', unsafe_allow_html=True)
     f = st.file_uploader("Fichier de chargements envoyé par le téléphone", type=["json", terrain.EXTENSION_CHARGEMENTS],
                          key="tr_up")
     if f is None:
@@ -5448,35 +6402,53 @@ def vue_terrain():
         deja = set()
     a_importer = []
     for ch in chargements:
-        en = ch["en_tete"]
+        en, genre = ch["en_tete"], ch.get("genre", "camion")
+        etat = badge("Déjà importé" if ch["reference"] in deja else "Nouveau", "neutral")
         with st.container(border=True):
-            st.markdown(f'<div class="m4-fiche-t"><b>{e(ch["reference"])}</b>'
-                        f'{badge("Déjà importé" if ch["reference"] in deja else "Nouveau", "neutral")}</div>'
-                        f'<div class="m4-fiche-s">{e(en["camion"])} · {e(en["chauffeur"])} → {e(en["destination"])}<br>'
-                        f'{ch["nb"]} bille(s) · {fr(ch["volume"])} m³ · {e(en["date_texte"] or en["date"])} · établi par {e(en["etabli_par"])}</div>',
-                        unsafe_allow_html=True)
+            if genre == "pointage":
+                bi = ch["bilan"]
+                st.markdown(f'<div class="m4-fiche-t"><b>📋 {e(ch["reference"])}</b>{etat}</div>'
+                            f'<div class="m4-fiche-s">Pointage du parc · {e(en["perimetre_texte"])}<br>{len(bi["trouvees"])} trouvée(s) · '
+                            f'{len(bi["manquantes"])} manquante(s) · {len(bi["hors"])} hors périmètre · {len(bi["inconnues"])} inconnue(s) · '
+                            f'{e(en["date_texte"] or en["date"])} · pointé par {e(en["etabli_par"])}</div>', unsafe_allow_html=True)
+            else:
+                st.markdown(f'<div class="m4-fiche-t"><b>{"🌲 " if genre == "foret" else ""}{e(ch["reference"])}</b>{etat}</div>'
+                            f'<div class="m4-fiche-s">{"Forêt → Rupture · " if genre == "foret" else ""}{e(en["camion"])} · {e(en["chauffeur"])} → {e(en["destination"])}<br>'
+                            f'{ch["nb"]} bille(s) · {fr(ch["volume"])} m³ · {e(en["date_texte"] or en["date"])} · établi par {e(en["etabli_par"])}</div>',
+                            unsafe_allow_html=True)
             if ch["reference"] in deja:
                 continue
-            _, remarques = _controler_chargement_terrain(ch)
-            if remarques:
-                st.warning("À vérifier : " + " · ".join(remarques[:8]) + (" …" if len(remarques) > 8 else ""))
+            if genre != "pointage":
+                _, remarques = _controler_chargement_terrain(ch)
+                if remarques:
+                    st.warning("À vérifier : " + " · ".join(remarques[:8]) + (" …" if len(remarques) > 8 else ""))
             a_importer.append(ch)
-    if a_importer and st.button(f"Importer {len(a_importer)} chargement(s) dans l'historique", type="primary", width="stretch",
+    if a_importer and st.button(f"Importer {len(a_importer)} élément(s) dans l'historique", type="primary", width="stretch",
                                 icon=":material/inbox:", key="tr_imp"):
         for ch in a_importer:
-            en = ch["en_tete"]
-            rec = preparer_export("camion", ch["reference"], ch["billes"], ch["volume"], destination=en["destination"],
-                                  chauffeur=en["chauffeur"], camion=en["camion"],
-                                  donnees={"en_tete": en, "billes": ch["billes"], "origine": "terrain", "cree_le": ch["cree_le"]})
+            en, genre = ch["en_tete"], ch.get("genre", "camion")
+            if genre == "pointage":
+                bi = ch["bilan"]
+                ecarts = [{"df10": x} for x in bi["manquantes"]] + [{"df10": h["df10"]} for h in bi["hors"]]
+                rec = preparer_export("pointage", ch["reference"], ecarts, 0.0, destination=en["perimetre_texte"],
+                                      donnees={"en_tete": en, "bilan": bi, "attendues": ch["attendues"], "origine": "terrain", "cree_le": ch["cree_le"]})
+                rec["nb"] = len(bi["trouvees"])
+            else:
+                if genre == "foret":
+                    en = dict(en, destination=en["destination"].upper())
+                rec = preparer_export(genre, ch["reference"], ch["billes"], ch["volume"], destination=en["destination"],
+                                      chauffeur=en["chauffeur"], camion=en["camion"],
+                                      donnees={"en_tete": en, "billes": ch["billes"], "origine": "terrain", "cree_le": ch["cree_le"]})
             enregistrer_export(rec)
             noter(st.session_state["utilisateur"]["id"], "terrain", f"import {ch['reference']}")
-        st.success(f"{len(a_importer)} chargement(s) importé(s) : ils apparaissent dans « Historique ».")
+        st.success(f"{len(a_importer)} élément(s) importé(s) : ils apparaissent dans « Historique ».")
         st.session_state.pop("tr_up", None)
 
 
 def vue_chargement():
-    mode = seg("Type de chargement", ["Rupture", "Négoce", "Usine", "Contrôle", "Terrain", "Historique"], default="Rupture", key="ch_mode",
-               label_visibility="collapsed")
+    modes = (["Terrain", "Historique"] if role_actuel() == "chantier"
+             else ["Rupture", "Négoce", "Usine", "Terrain", "Historique"])
+    mode = seg("Type de chargement", modes, default=modes[0], key="ch_mode", label_visibility="collapsed")
     if mode == "Historique":
         vue_historique()
     elif mode == "Terrain":
@@ -5485,8 +6457,6 @@ def vue_chargement():
         vue_chargement_foret()
     elif mode == "Usine":
         vue_lot_usine()
-    elif mode == "Contrôle":
-        vue_controle_lv()
     else:
         vue_chargement_camion()
 
@@ -5939,6 +6909,8 @@ def vue_abattage(titre: list, essence: list):
     st.markdown('<div class="m4-sec">DF10</div>', unsafe_allow_html=True)
     cherche = st.text_input("DF10", key="ab_q", placeholder="N° de DF10, ex. 54756",
                             label_visibility="collapsed").strip()
+    if cherche:
+        boutons_scans([("DF10", cherche.split("/")[0].strip())], "ab")      # scan du carnet cherché, si présent dans le Drive
     vue = seg("Vue", ["Carnet", "Recap"], key="ab_vue", default="Carnet", label_visibility="collapsed")
     signature = (tuple(titre), tuple(essence), cherche, vue)
     if st.session_state.get("ab_sig") != signature:     # filtre ou vue modifié : on repart des premières lignes
@@ -6271,8 +7243,331 @@ CSS_PC = """<style>
 
 
 
+JS_PAN = """<script>
+(function(){
+  if (window.__m4pan) return; window.__m4pan = true;
+  let el = null, x = 0, y = 0, sl = 0, sh = 0;
+  document.addEventListener('mousedown', function(ev){
+    if (ev.button !== 0 || !ev.target.closest) return;
+    const w = ev.target.closest('.m4-pan'); if (!w) return;
+    if (ev.target.closest('a,button,input,select,textarea,summary')) return;
+    el = w; x = ev.clientX; y = ev.clientY; sl = w.scrollLeft; sh = w.scrollTop; w.classList.add('glisse'); ev.preventDefault();
+  });
+  document.addEventListener('mousemove', function(ev){ if (!el) return; el.scrollLeft = sl - (ev.clientX - x); el.scrollTop = sh - (ev.clientY - y); });
+  function fin(){ if (el) { el.classList.remove('glisse'); el = null; } }
+  document.addEventListener('mouseup', fin); window.addEventListener('blur', fin);
+  function entetes(){
+    document.querySelectorAll('.m4-pan thead').forEach(function(t){
+      const l = t.querySelectorAll('tr'); if (l.length < 2) return;
+      const h = l[0].getBoundingClientRect().height; if (!h) return;
+      l[1].querySelectorAll('th').forEach(function(th){ th.style.top = h + 'px'; });
+    });
+  }
+  entetes(); new MutationObserver(entetes).observe(document.body, {childList: true, subtree: true});
+  window.addEventListener('resize', entetes);
+})();
+</script>"""
+
+
+JS_VIVANT = r"""<script>
+(function(){
+  if (window.__m4vivant) return; window.__m4vivant = true;
+  const reduit = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const vibre = n => { try { if (navigator.vibrate) navigator.vibrate(n); } catch(e){} };
+
+  /* 1. Chiffres qui comptent jusqu'à leur valeur (m³, billes, LV...) */
+  function compter(v){
+    if (reduit || v.__m4ok === v.textContent) return;
+    const noeud = Array.from(v.childNodes).find(n => n.nodeType === 3 && /\d/.test(n.data));
+    if (!noeud) { v.__m4ok = v.textContent; return; }
+    const brut = noeud.data, m = brut.match(/[\d\s  .,]+\d/); if (!m) return;
+    const txt = m[0], virg = txt.lastIndexOf(',');
+    const dec = virg >= 0 ? txt.length - virg - 1 : 0;
+    const cible = parseFloat(txt.replace(/[\s  ]/g, '').replace(',', '.'));
+    if (!isFinite(cible)) return;
+    const sep = (txt.match(/[\s  ]/) || [' '])[0];
+    const fmt = x => { const t = x.toFixed(dec), q = t.split('.'); q[0] = q[0].replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+                       return q.join(','); };
+    const avant = brut.slice(0, m.index), apres = brut.slice(m.index + txt.length), t0 = performance.now(), D = 900;
+    v.__m4ok = null;
+    (function pas(t){
+      const k = Math.min(1, (t - t0) / D), e = k === 1 ? 1 : 1 - Math.pow(2, -10 * k);
+      noeud.data = avant + fmt(cible * e) + apres;
+      if (k < 1) requestAnimationFrame(pas); else v.__m4ok = v.textContent;
+    })(t0);
+  }
+
+  /* 2. Apparition au défilement + onde au toucher */
+  const vue = ('IntersectionObserver' in window) ? new IntersectionObserver(es => es.forEach(x => {
+      if (x.isIntersecting) { x.target.classList.add('m4-vu'); vue.unobserve(x.target); const v = x.target.querySelector('.v'); if (v) compter(v); }
+    }), {threshold: .12}) : null;
+  function preparer(){
+    document.querySelectorAll('.m4-kpi, .m4-card, .m4-total, .m4-bille-card').forEach(c => {
+      if (c.__m4p) return; c.__m4p = 1;
+      if (reduit || !vue) { c.classList.add('m4-vu'); return; }
+      c.classList.add('m4-pre'); vue.observe(c);
+    });
+    document.querySelectorAll('.m4-total .v, .m4-total b').forEach(v => { if (/\d/.test(v.textContent)) compter(v); });
+  }
+  function onde(ev){
+    const c = ev.target.closest && ev.target.closest('button, [role="tab"], .m4-card summary, .m4-kpi');
+    if (!c) return;
+    vibre(8);
+    if (reduit) return;
+    const r = c.getBoundingClientRect(), d = Math.max(r.width, r.height) * 1.6, o = document.createElement('span');
+    o.className = 'm4-onde';
+    o.style.cssText = 'width:' + d + 'px;height:' + d + 'px;left:' + (ev.clientX - r.left - d / 2) + 'px;top:' + (ev.clientY - r.top - d / 2) + 'px';
+    if (getComputedStyle(c).position === 'static') c.style.position = 'relative';
+    c.style.overflow = c.style.overflow || 'hidden';
+    c.appendChild(o); setTimeout(() => o.remove(), 650);
+  }
+  document.addEventListener('pointerdown', onde, {passive: true});
+
+  /* 3. Barre du bas : se range en descendant, revient en remontant ; bandeau en parallaxe */
+  let dernier = window.scrollY || 0;
+  function defile(){
+    const y = window.scrollY || document.documentElement.scrollTop || 0;
+    const haut = document.querySelector('div[data-testid="stTabs"] > div:first-child');
+    if (haut && window.innerWidth < 980) haut.classList.toggle('m4-range', y > dernier + 6 && y > 140);
+    if (y < dernier - 6 || y < 140) haut && haut.classList.remove('m4-range');
+    document.querySelectorAll('.m4-hero').forEach(h => h.style.setProperty('--py', Math.min(y, 260) * .22 + 'px'));
+    dernier = y;
+  }
+  window.addEventListener('scroll', defile, {passive: true});
+
+  /* 4. Glisser à gauche ou à droite change d'onglet (jamais sur tableaux, champs, cartes ni zones défilantes) */
+  let x0 = 0, y0 = 0, ok = false;
+  document.addEventListener('touchstart', ev => {
+    const t = ev.touches[0]; x0 = t.clientX; y0 = t.clientY;
+    ok = !ev.target.closest('input, textarea, select, [data-baseweb], [data-testid="stDataFrame"], [role="tablist"], .m4-pan, .m4-lv-w, svg, canvas, [data-testid="stSlider"], .m4-carte, iframe');
+    if (ok) { let n = ev.target; while (n && n !== document.body) { if (n.scrollWidth > n.clientWidth + 4 && /(auto|scroll)/.test(getComputedStyle(n).overflowX)) { ok = false; break; } n = n.parentElement; } }
+  }, {passive: true});
+  document.addEventListener('touchend', ev => {
+    if (!ok) return; const t = ev.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) < 80 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+    const tabs = Array.from(document.querySelectorAll('div[data-testid="stTabs"] [role="tab"]')); if (tabs.length < 2) return;
+    const i = tabs.findIndex(b => b.getAttribute('aria-selected') === 'true'), j = i + (dx < 0 ? 1 : -1);
+    if (j >= 0 && j < tabs.length) { vibre(12); tabs[j].click(); window.scrollTo({top: 0, behavior: 'smooth'}); }
+  }, {passive: true});
+
+  new MutationObserver(() => { clearTimeout(window.__m4t); window.__m4t = setTimeout(preparer, 60); })
+    .observe(document.body, {childList: true, subtree: true});
+  preparer();
+})();
+</script>"""
+
+CSS_VIVANT = """
+<style>
+.m4-pre{ opacity:0; transform:translateY(16px) scale(.98); }
+.m4-pre.m4-vu{ opacity:1; transform:none; transition:opacity .55s cubic-bezier(.2,.8,.2,1), transform .55s cubic-bezier(.2,.8,.2,1); }
+.m4-onde{ position:absolute; border-radius:50%; background:color-mix(in srgb, var(--accent2) 30%, transparent); transform:scale(0);
+  animation:m4-onde .6s ease-out forwards; pointer-events:none; }
+@keyframes m4-onde{ to{ transform:scale(1); opacity:0; } }
+div[data-testid="stTabs"] > div:first-child{ transition:transform .35s cubic-bezier(.2,.8,.2,1), opacity .3s; }
+div[data-testid="stTabs"] > div:first-child.m4-range{ transform:translateY(130%); opacity:.0; }
+.m4-hero::after{ transform:translateY(var(--py,0px)); transition:transform .1s linear; }
+.m4-hero{ background-size:100% 100%, 100% 100%; }
+@keyframes m4-respire{ 0%,100%{ box-shadow:0 18px 38px rgba(18,53,36,.28); } 50%{ box-shadow:0 22px 46px rgba(45,106,79,.42); } }
+.m4-hero{ animation:m4-respire 6s ease-in-out infinite; }
+[role="tabpanel"]{ animation:m4-onglet .4s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes m4-onglet{ from{ opacity:0; transform:translateX(18px); } to{ opacity:1; transform:none; } }
+.m4-card summary{ transition:background .25s; }
+.m4-card[open] > summary{ background:linear-gradient(135deg, color-mix(in srgb, var(--soft) 80%, transparent), var(--surface)); }
+.m4-card[open]{ border-color:var(--accent2); }
+.m4-kpi:hover, .m4-card:hover{ transform:translateY(-2px); box-shadow:0 2px 4px rgba(18,53,36,.06), 0 18px 36px rgba(18,53,36,.14); }
+@media (prefers-reduced-motion:reduce){ .m4-pre{ opacity:1; transform:none; } .m4-hero, [role="tabpanel"]{ animation:none !important; } }
+</style>
+"""
+
+JS_BOUTONS = r"""<script>
+(function(){
+  if (window.__m4btn) return; window.__m4btn = true;
+  const NS = 'http://www.w3.org/2000/svg';
+  const IC = {
+    refresh:'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7', logout:'M9 4H5v16h4M16 8l4 4-4 4M20 12H9', download:'M12 3v12M7 10l5 5 5-5M4 21h16',
+    share:'M12 15V3M7 8l5-5 5 5M5 13v8h14v-8', check:'M5 12.5l4.5 4.5L19 7', x:'M6 6l12 12M18 6L6 18', trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+    search:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4', plus:'M12 5v14M5 12h14', pencil:'M4 20l4-1 11-11-3-3L5 16zM14 6l3 3',
+    send:'M4 12l16-8-6 16-3-7z', undo:'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', truck:'M2 6h12v10H2zM14 9h4l3 3v4h-7zM6 19a2 2 0 1 0 0-.1zM17 19a2 2 0 1 0 0-.1z',
+    copy:'M9 9h11v11H9zM5 15V4h11', eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+    pin:'M12 22s7-6.5 7-12a7 7 0 1 0-14 0c0 5.5 7 12 7 12zM12 7.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z', save:'M5 4h12l3 3v13H5zM8 4v5h8V4M8 20v-6h8v6',
+    arrow:'M5 12h14M13 6l6 6-6 6', bell:'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4', key:'M14 10a4 4 0 1 0-3.9 4L11 15h3v3h3v3h3v-4l-6-6'
+  };
+  const REGLES = [
+    [/deconnect|quitter/, 'logout', 'danger'], [/supprim|retirer|effacer tout/, 'trash', 'danger'], [/annul|fermer|non\b/, 'x', 'doux'],
+    [/actualis|rafraich|recharg/, 'refresh', ''], [/telecharg|export|pdf|csv|excel/, 'download', ''], [/partag/, 'share', ''],
+    [/enregistr|sauvegard/, 'save', 'primaire'], [/valid|confirm|appliqu|termin|ok\b|oui/, 'check', 'primaire'], [/reinitial|efface|tout effacer/, 'undo', 'doux'],
+    [/recherch|cherch|trouv/, 'search', ''], [/ajout|nouveau|nouvelle|creer/, 'plus', 'primaire'], [/modif|changer|corrig/, 'pencil', ''],
+    [/envoy|transmett|demander/, 'send', 'primaire'], [/charg(e|ement)|camion|evacu/, 'truck', ''], [/copier|copie/, 'copy', ''],
+    [/voir|ouvrir|afficher|detail/, 'eye', ''], [/carte|position|localis/, 'pin', ''], [/alerte|journal/, 'bell', ''], [/mot de passe|acces|connexion|connecter/, 'key', 'primaire']
+  ];
+  const norm = t => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  function icone(nom){
+    const sv = document.createElementNS(NS, 'svg'); sv.setAttribute('viewBox', '0 0 24 24'); sv.setAttribute('class', 'm4-ico'); sv.setAttribute('aria-hidden', 'true');
+    const pa = document.createElementNS(NS, 'path'); pa.setAttribute('d', IC[nom]); sv.appendChild(pa); return sv;
+  }
+  function habiller(){
+    document.querySelectorAll('.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button, a[data-testid^="stBaseLinkButton"]').forEach(b => {
+      if (b.closest('[role="tablist"], [data-testid="stButtonGroup"], [data-testid="stPopover"], .st-key-zone_systeme')) return;
+      const lib = b.querySelector('p'); if (!lib) return;
+      const t = norm(lib.textContent); if (!t) return;
+      if (!b.hasAttribute('data-m4')) {
+        let ton = '', ico = null;
+        for (const r of REGLES) { if (r[0].test(t)) { ico = r[1]; ton = r[2]; break; } }
+        if (b.classList.contains('stDownloadButton') || b.closest('.stDownloadButton')) ico = ico || 'download';
+        b.setAttribute('data-m4', ton || 'std'); if (ico) b.setAttribute('data-m4i', ico);
+      }
+      const ico = b.getAttribute('data-m4i');
+      if (ico && !b.querySelector('.m4-ico') && !b.querySelector('[data-testid="stIconMaterial"]')) {
+        const cible = lib.parentElement || b; cible.insertBefore(icone(ico), lib);
+        cible.classList.add('m4-bt-in');
+      }
+    });
+  }
+  new MutationObserver(() => { clearTimeout(window.__m4b); window.__m4b = setTimeout(habiller, 50); }).observe(document.body, {childList: true, subtree: true});
+  habiller();
+})();
+</script>"""
+
+CSS_BOUTONS = """
+<style>
+.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button, a[data-testid^="stBaseLinkButton"]{
+  position:relative; overflow:hidden; min-height:3rem !important; border-radius:999px !important; font-weight:650; letter-spacing:.005em;
+  background:var(--surface) !important; color:var(--text) !important; border:1px solid color-mix(in srgb, var(--accent2) 22%, var(--border)) !important;
+  box-shadow:0 1px 2px rgba(18,53,36,.06), 0 6px 16px rgba(18,53,36,.08) !important;
+  transition:transform .14s cubic-bezier(.3,.7,.2,1), box-shadow .2s, background .2s, border-color .2s; }
+.stButton > button:hover, .stDownloadButton > button:hover{ border-color:var(--accent2) !important; box-shadow:0 2px 4px rgba(18,53,36,.08), 0 12px 24px rgba(18,53,36,.14) !important; transform:translateY(-1px); }
+.stButton > button:active, .stDownloadButton > button:active, [data-testid="stFormSubmitButton"] > button:active{ transform:scale(.95) !important; box-shadow:0 1px 2px rgba(18,53,36,.1) !important; }
+.stButton > button:focus-visible, .stDownloadButton > button:focus-visible{ outline:3px solid color-mix(in srgb, var(--accent2) 45%, transparent); outline-offset:2px; }
+.stButton > button p, .stDownloadButton > button p{ color:inherit !important; margin:0; }
+.stButton > button:disabled, .stDownloadButton > button:disabled{ opacity:.45; box-shadow:none !important; transform:none !important; filter:saturate(.5); }
+/* action principale : dégradé + halo */
+button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"], button[data-m4="primaire"]{
+  background:linear-gradient(135deg,#2D6A4F 0%,#40916C 55%,#52B788 100%) !important; color:#fff !important; border:0 !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28), 0 10px 22px rgba(45,106,79,.38) !important; }
+button[data-testid="stBaseButton-primary"]:hover, button[data-m4="primaire"]:hover{ box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 14px 30px rgba(45,106,79,.5) !important; filter:brightness(1.05); }
+/* action discrète : teinte douce */
+button[data-m4="doux"], button[data-testid="stBaseButton-tertiary"]{ background:color-mix(in srgb, var(--soft) 85%, transparent) !important; box-shadow:none !important; border-color:transparent !important; color:var(--accent) !important; }
+/* action sensible : rouge doux, plein au toucher */
+button[data-m4="danger"]{ color:var(--danger) !important; background:color-mix(in srgb, var(--danger) 9%, var(--surface)) !important; border-color:color-mix(in srgb, var(--danger) 35%, transparent) !important; box-shadow:none !important; }
+button[data-m4="danger"]:active{ background:var(--danger) !important; color:#fff !important; }
+.m4-bt-in{ display:inline-flex !important; align-items:center; justify-content:center; gap:.5rem; }
+.m4-ico{ width:1.15em; height:1.15em; flex:none; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+button:active .m4-ico{ transform:scale(1.15) rotate(-6deg); transition:transform .15s; }
+/* sur téléphone : boutons de formulaire pleine largeur, zone de toucher confortable */
+@media (max-width:640px){ [data-testid="stFormSubmitButton"] > button, .stDownloadButton > button{ width:100%; } }
+</style>
+"""
+
+JS_TABLEAUX = r"""<script>
+(function(){
+  if (window.__m4tab) return; window.__m4tab = true;
+  const nombre = t => { const m = (t || '').replace(/[\s  ]/g, '').replace(',', '.').match(/^-?\d+(\.\d+)?$/); return m ? parseFloat(m[0]) : NaN; };
+
+  /* Barres de données dans les colonnes de chiffres des matrices (hors lignes de total) */
+  function barres(t){
+    if (t.__m4b) return; t.__m4b = 1;
+    const lignes = Array.from(t.querySelectorAll('tbody tr:not(.t):not(.g)'));
+    const colonnes = {};
+    lignes.forEach(tr => Array.from(tr.children).forEach((td, i) => {
+      if (td.tagName !== 'TD' || td.hasAttribute('rowspan') || !td.classList.contains('n')) return;
+      const v = nombre(td.textContent); if (!isNaN(v) && v > 0) (colonnes[i] = colonnes[i] || []).push([td, v]);
+    }));
+    Object.values(colonnes).forEach(c => { if (c.length < 3) return; const mx = Math.max.apply(null, c.map(x => x[1]));
+      c.forEach(x => { x[0].classList.add('m4-bar'); x[0].style.setProperty('--p', Math.max(4, x[1] / mx * 100).toFixed(1)); }); });
+  }
+
+  /* Tri au toucher + recherche pour les listes simples (en-tête sur une ligne, pas de cellules fusionnées) */
+  function liste(t){
+    if (t.__m4l) return; t.__m4l = 1;
+    const corps = t.querySelector('tbody'), tete = t.querySelectorAll('thead th');
+    if (!corps || !tete.length || corps.querySelector('[rowspan]')) return;
+    tete.forEach((th, i) => { th.classList.add('m4-tri'); th.addEventListener('click', () => {
+      const sens = th.getAttribute('data-sens') === 'asc' ? 'desc' : 'asc';
+      tete.forEach(x => x.removeAttribute('data-sens')); th.setAttribute('data-sens', sens);
+      const rs = Array.from(corps.querySelectorAll('tr'));
+      rs.sort((a, b) => { const x = (a.children[i] || {}).textContent || '', y = (b.children[i] || {}).textContent || '', nx = nombre(x), ny = nombre(y);
+        const c = (!isNaN(nx) && !isNaN(ny)) ? nx - ny : x.localeCompare(y, 'fr', {numeric: true}); return sens === 'asc' ? c : -c; });
+      rs.forEach(r => corps.appendChild(r));
+    }); });
+    const nb = corps.querySelectorAll('tr').length;
+    if (nb >= 10) {
+      const zone = t.closest('.m4-lv-w') || t.parentElement; if (!zone || !zone.parentElement) return;
+      const boite = document.createElement('div'); boite.className = 'm4-filtre-tab';
+      const champ = document.createElement('input'); champ.type = 'search'; champ.placeholder = 'Filtrer ' + nb + ' lignes…'; champ.setAttribute('aria-label', 'Filtrer le tableau');
+      const compte = document.createElement('span'); boite.appendChild(champ); boite.appendChild(compte);
+      champ.addEventListener('input', () => { const q = champ.value.toLowerCase().trim(); let n = 0;
+        corps.querySelectorAll('tr').forEach(r => { const ok = !q || r.textContent.toLowerCase().includes(q); r.style.display = ok ? '' : 'none'; if (ok) n++; });
+        compte.textContent = q ? n + ' / ' + nb : ''; });
+      zone.parentElement.insertBefore(boite, zone);
+    }
+  }
+
+  /* Ligne touchée = ligne mise en avant ; ombres de défilement */
+  document.addEventListener('click', ev => { const tr = ev.target.closest && ev.target.closest('table.m4-mx tbody tr, table.m4-lv-t tbody tr'); if (!tr) return;
+    const t = tr.closest('table'), deja = tr.classList.contains('m4-sel');
+    t.querySelectorAll('tr.m4-sel').forEach(r => r.classList.remove('m4-sel')); if (!deja) tr.classList.add('m4-sel'); });
+  function bords(w){
+    if (w.__m4w) return; w.__m4w = 1;
+    const maj = () => { w.classList.toggle('m4-g', w.scrollLeft > 3); w.classList.toggle('m4-d', w.scrollLeft + w.clientWidth < w.scrollWidth - 3); };
+    w.addEventListener('scroll', maj, {passive: true}); maj(); setTimeout(maj, 400);
+  }
+  function tout(){
+    document.querySelectorAll('table.m4-mx').forEach(barres);
+    document.querySelectorAll('table.m4-lv-t').forEach(liste);
+    document.querySelectorAll('.m4-mx-wrap, .m4-lv-w').forEach(bords);
+  }
+  new MutationObserver(() => { clearTimeout(window.__m4tt); window.__m4tt = setTimeout(tout, 80); }).observe(document.body, {childList: true, subtree: true});
+  tout();
+})();
+</script>"""
+
+CSS_TABLEAUX = """
+<style>
+.m4-mx-wrap, .m4-lv-w, div[data-testid="stDataFrame"]{ position:relative; border-radius:22px !important; border:1px solid color-mix(in srgb, var(--border) 65%, transparent) !important;
+  box-shadow:0 1px 2px rgba(18,53,36,.05), 0 12px 30px rgba(18,53,36,.10); background:var(--surface); overflow:auto; }
+div[data-testid="stDataFrame"]{ overflow:hidden; padding:2px; }
+/* en-têtes : dégradé vert profond, texte clair */
+.m4-mx thead th, .m4-lv-t th{ background:linear-gradient(180deg,var(--deep),color-mix(in srgb, var(--deep) 82%, var(--accent))) !important; color:#E7F6EB !important;
+  border-bottom:0 !important; font-size:.62rem; letter-spacing:.09em; text-transform:uppercase; font-weight:700; position:sticky; top:0; z-index:3; }
+.m4-mx thead .r, .m4-mx thead th.corner{ z-index:6 !important; }
+.m4-mx tbody tr, .m4-lv-t tbody tr{ transition:background .18s; }
+.m4-mx td, .m4-lv-t td{ border-bottom:1px solid color-mix(in srgb, var(--border) 45%, transparent) !important; padding-top:.55rem; padding-bottom:.55rem; }
+.m4-mx tbody tr:not(.g):hover td, .m4-lv-t tbody tr:hover td{ background:color-mix(in srgb, var(--soft) 70%, var(--surface)); }
+.m4-mx tbody tr:not(.g):hover td.r, .m4-mx tbody tr:not(.g) td.r{ background:var(--surface); }
+.m4-mx tbody tr:not(.g):hover td.r{ background:color-mix(in srgb, var(--soft) 70%, var(--surface)); }
+.m4-lv-t tr:nth-child(even) td{ background:color-mix(in srgb, var(--alt) 80%, transparent); }
+tr.m4-sel td, tr.m4-sel td.r{ background:color-mix(in srgb, var(--accent2) 18%, var(--surface)) !important; box-shadow:inset 0 1px 0 var(--accent2), inset 0 -1px 0 var(--accent2); font-weight:700; }
+/* barres de données dans les cellules */
+.m4-mx td.m4-bar{ background-image:linear-gradient(90deg, color-mix(in srgb, var(--accent2) 8%, transparent), color-mix(in srgb, var(--accent2) 30%, transparent) calc(var(--p) * 1%), transparent 0); background-repeat:no-repeat; border-radius:0; font-weight:600; }
+/* lignes de totaux : relief */
+.m4-mx tr.t td, .m4-mx tr.t th{ background:color-mix(in srgb, var(--soft) 90%, var(--surface)) !important; }
+.m4-mx tr.g td{ color:#fff !important; background:linear-gradient(135deg,var(--deep),var(--accent)) !important; letter-spacing:.01em; }
+/* tri */
+.m4-tri{ cursor:pointer; user-select:none; -webkit-tap-highlight-color:transparent; }
+.m4-tri::after{ content:"\\2195"; margin-left:.35rem; opacity:.35; font-size:.8em; }
+.m4-tri[data-sens="asc"]::after{ content:"\\25B2"; opacity:1; color:#7FE0AC; }
+.m4-tri[data-sens="desc"]::after{ content:"\\25BC"; opacity:1; color:#7FE0AC; }
+/* ombres de défilement : on voit qu'il y a de la suite */
+.m4-mx-wrap.m4-d, .m4-lv-w.m4-d{ -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 34px),rgba(0,0,0,.25)); mask-image:linear-gradient(90deg,#000 calc(100% - 34px),rgba(0,0,0,.25)); }
+.m4-mx-wrap.m4-g td.r, .m4-mx-wrap.m4-g th.r, .m4-mx-wrap.m4-g td.mo, .m4-mx-wrap.m4-g td.ti, .m4-mx-wrap.m4-g td.rt{ box-shadow:6px 0 12px -6px rgba(18,53,36,.35); }
+/* filtre */
+.m4-filtre-tab{ display:flex; align-items:center; gap:.6rem; margin:.2rem 0 .6rem; }
+.m4-filtre-tab input{ flex:1; min-width:0; height:2.7rem; border-radius:999px; border:1px solid color-mix(in srgb, var(--accent2) 30%, var(--border)); background:var(--surface); color:var(--text);
+  padding:0 1.1rem 0 2.6rem; font:inherit; font-size:.9rem; box-shadow:0 1px 2px rgba(18,53,36,.06), 0 6px 16px rgba(18,53,36,.07); outline:none; transition:box-shadow .2s, border-color .2s;
+  background-image:url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2340916C' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-4-4'/%3E%3C/svg%3E");
+  background-repeat:no-repeat; background-position:.9rem center; background-size:1.1rem; }
+.m4-filtre-tab input:focus{ border-color:var(--accent2); box-shadow:0 0 0 4px color-mix(in srgb, var(--accent2) 22%, transparent); }
+.m4-filtre-tab span{ font-size:.78rem; font-weight:700; color:var(--accent); white-space:nowrap; }
+</style>
+"""
+
 def injecter_ergonomie_js():
     import streamlit.components.v1 as components
+    st.html(JS_PAN, unsafe_allow_javascript=True)
+    st.html(JS_VIVANT, unsafe_allow_javascript=True)
+    st.html(JS_BOUTONS, unsafe_allow_javascript=True)
+    st.html(JS_TABLEAUX, unsafe_allow_javascript=True)
+    st.html(JS_RECH_AUTO, unsafe_allow_javascript=True)
     components.html('''<script>
     (function(){
       const doc = window.parent.document;
@@ -6298,19 +7593,24 @@ def main():
         return
     if not reveiller_base():
         return
+    # Structure STABLE : tout élément qui n'existe qu'une fois (cookie posé à la connexion) ou parfois (point rouge des alertes)
+    # est rangé dans un conteneur fixe. Sinon les onglets changent de position d'un tour à l'autre, Streamlit les recrée
+    # et le premier clic après la connexion ramenait à « Aperçu ».
+    zone_systeme = st.container(key="zone_systeme")
     if jeton := st.session_state.pop("_poser_cookie", ""):
-        st.html(JS_POSER_COOKIE.replace("__J__", jeton), unsafe_allow_javascript=True)
+        with zone_systeme:
+            st.html(JS_POSER_COOKIE.replace("__J__", jeton), unsafe_allow_javascript=True)
     if "_prefs_ok" not in st.session_state:
         charger_preferences(st.session_state["utilisateur"]["id"])
     st.markdown(CSS.replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
-                + css_apparence() + CSS_PC, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
+                + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + css_apparence() + CSS_PC, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
     try:
         n_alertes = sum(1 for a in charger_alertes([], []) if a["niveau"] == "rouge") if droits()["alertes"] else 0
     except Exception:
         n_alertes = 0   # table « permis » absente en ligne : la fenêtre l'explique
     admin = est_admin()
     if n_alertes:       # point rouge sur la cloche (st.html : aucun espace ajouté à la page)
-        st.html("<style>.st-key-barre_actions .st-key-btn_alertes button::after{ content:\"\"; position:absolute; top:5px; right:5px; "
+        zone_systeme.html("<style>.st-key-barre_actions .st-key-btn_alertes button::after{ content:\"\"; position:absolute; top:5px; right:5px; "
                 "width:10px; height:10px; border-radius:50%; background:#E5484D; border:2px solid var(--bg); "
                 "box-shadow:0 0 0 1px rgba(229,72,77,.45); }</style>")
     titre, essence = [], []
@@ -6372,7 +7672,7 @@ def main():
     seuil = st.session_state.get("seuil", 10) / 100.0
 
     noms = d["onglets"]
-    zones = dict(zip(noms, st.tabs(noms)))
+    zones = dict(zip(noms, st.tabs(noms)))   # même nombre d'éléments avant ce point à chaque tour : les onglets gardent leur place
     try:
         if "Aperçu" in zones or "Rapports" in zones:
             donnees = filtrer(charger_donnees(), titre, essence)
@@ -6401,6 +7701,7 @@ def main():
         if "Chargement" in zones:
             with zones["Chargement"]:
                 vue_chargement()
+        alima_mobile.bouton_alima(requete, listes_filtres, carte_html)   # bouton flottant ALIMA : tous les rôles
     except psycopg2.errors.InsufficientPrivilege as exc:
         journal.exception("Droits insuffisants sur la base")
         st.error("La base en ligne est joignable, mais l'accès à une table est refusé (" + str(exc).strip().splitlines()[0]
