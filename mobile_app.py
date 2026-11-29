@@ -3808,7 +3808,23 @@ def donnees_chantier(titre: str, debut, arret) -> dict:
                    for (g, si), m in sorted(dest.items(), key=lambda kv: (ordre_genre[kv[0][0]], kv[0][1] == "", kv[0][1]))]
     evacuations = [x for x in evacuations if x[1]]
     nonnul = lambda m: {e: x for e, x in m.items() if abs(x[1]) > 0.0005}
-    return {"titre": titre, "societe": "S.T.B.K", "exercice": str(arret.year), "debut": debut, "arret": arret,
+    # lettres de voiture (LVG) de la période : numéro (derniers chiffres) et volume du titre transporté
+    lv = []
+    for r in requete(
+            f"SELECT NULLIF(TRIM(b.numero_lv),'') AS lv, COALESCE(SUM(b.volume),0) AS v FROM billonnage b WHERE TRIM(b.titre) = %s AND {NON_ABANDON} "
+            "AND UPPER(TRIM(COALESCE(b.situation,''))) = ANY(%s) AND (b.date_evacuation IS NULL OR (b.date_evacuation >= %s AND b.date_evacuation <= %s)) "
+            "AND NULLIF(TRIM(b.numero_lv),'') IS NOT NULL GROUP BY 1", (titre, SITUATIONS_EVACUEES, debut, arret)):
+        chiffres = re.findall(r"\d+", r["lv"] or "")
+        if chiffres:
+            lv.append((int(chiffres[-1]), float(r["v"])))
+    # dernière activité (abattage, billonnage ou évacuation) jusqu'à l'arrêt : date du rapport
+    da = requete(
+        "SELECT GREATEST((SELECT MAX(date) FROM abattage WHERE TRIM(titre) = %s AND date <= %s), "
+        "(SELECT MAX(b.date_billonnage) FROM billonnage b WHERE TRIM(b.titre) = %s AND b.date_billonnage <= %s), "
+        f"(SELECT MAX({DATE_EVAC}) FROM billonnage b WHERE TRIM(b.titre) = %s AND {DATE_EVAC} <= %s)) AS d",
+        (titre, arret, titre, arret, titre, arret))
+    derniere = da[0]["d"] if da and da[0]["d"] else arret
+    return {"derniere_activite": derniere, "lv": lv, "titre": titre, "societe": "S.T.B.K", "exercice": str(arret.year), "debut": debut, "arret": arret,
             "carnets": carnets, "abattage": nonnul(ab), "preparation": nonnul(preparation), "exploitation": nonnul(exploitation), "evacuations": evacuations,
             "evacuations_sites": [(k, nonnul(m)) for k, m in sorted(par_site.items()) if nonnul(m)],
             "stock_initial": stock0}
@@ -3825,7 +3841,7 @@ def _infos_pao(titre: str) -> dict:
         r = requete("SELECT TRIM(permis) AS p FROM reference_titres WHERE TRIM(titre) = %s AND TRIM(COALESCE(permis,'')) <> '' LIMIT 1", (titre,))
         if r:
             p = r[0]["p"]
-            out["pao_numero"] = p + SUFFIXE_PAO if p.upper().endswith("/PAO") else p   # PAO : suffixe MINFOF ; autre permis (ex. /CVC) : tel quel
+            out["pao_numero"] = p if p.upper().endswith(SUFFIXE_PAO) else p + SUFFIXE_PAO   # tous les permis reçoivent le suffixe MINFOF
         x = requete('SELECT "date" AS d FROM reference_titres WHERE TRIM(titre) = %s AND "date" IS NOT NULL LIMIT 1', (titre,))
         if x:
             out["pao_date"] = x[0]["d"]
@@ -3897,13 +3913,15 @@ def rapport_fin_chantier():
                 + '</div>', unsafe_allow_html=True)
     st.caption(f"{len(d['carnets'])} feuillet(s) DF10 · {len(d['evacuations'])} destination(s) d'évacuation. "
                "Préparé = volume billonné (abandon compris) ; Exploité = hors abandon ; le stock part de l’exploité.")
-    d["emetteur"] = st.session_state["utilisateur"].get("nom") or st.session_state["utilisateur"].get("id")
+    d["emetteur"] = rapport_chantier.EMETTEUR_DEFAUT
     d.update(_infos_pao(titre))
+    if hasattr(d.get("pao_date"), "year"):          # date de la base (AAAA-MM-JJ) -> « 12 Janvier 2026 »
+        d["pao_date"] = rapport_chantier.date_longue(d["pao_date"])
     with st.expander("Informations du modèle (PAO, routes, parcs, conclusion)", icon=":material/edit_note:"):
         st.caption("Facultatif : ce qui reste vide apparaît en jaune « À compléter » dans le Word.")
         ca, cb = st.columns(2)
         d["ufa"] = ca.text_input("UFA / AAC", key=f"rc_ufa_{titre}", placeholder="UFA 10 005, AAC 6-1").strip() or None
-        cb.caption(f"Émetteur : **{d['emetteur']}** (compte connecté)")
+        cb.caption(f"Émetteur : **{d['emetteur']}** (fixe)")
         ca, cb = st.columns(2)
         d["pao_numero"] = ca.text_input("N° du PAO", value=d.get("pao_numero") or "", key=f"rc_pao_{titre}").strip() or None
         d["pao_date"] = cb.text_input("Date du PAO", value=d.get("pao_date") or "", key=f"rc_paod_{titre}", placeholder="15 janvier 2026").strip() or None
