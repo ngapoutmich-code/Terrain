@@ -2,7 +2,7 @@
    La page et ses images se lisent d'abord dans le cache (rapide, sans réseau) et se mettent à jour en arrière-plan.
    Les DONNÉES (donnees.m4terrain, terrain_version.json) ne passent jamais par ce cache : la page les gère elle-même
    (IndexedDB) et doit toujours voir la version la plus récente du serveur. */
-const CACHE = "m4terrain-v4";
+const CACHE = "m4terrain-v5";
 const COEUR = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png"];
 const DONNEES = /(donnees\.m4terrain|terrain_version\.json)/;
 

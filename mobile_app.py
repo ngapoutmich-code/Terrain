@@ -376,9 +376,23 @@ def art_emblem_ivoire() -> str:
     return _b64(svg)
 
 
+def art_logo() -> str:
+    """Logo Mich4Track (version claire pour fonds sombres) en data-URI ; vide si le fichier est absent."""
+    chemin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_mich4track_sombre.png")
+    try:
+        from PIL import Image
+        im = Image.open(chemin)
+        im = im.resize((400, int(im.height * 400 / im.width)))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return ""
+
+
 @st.cache_resource(show_spinner=False)
 def arts() -> dict:
-    return {"feuilles": art_feuilles(), "rondins": art_rondins(), "emblem": art_emblem(),
+    return {"logo": art_logo(), "feuilles": art_feuilles(), "rondins": art_rondins(), "emblem": art_emblem(),
             "entete": art_feuille_en_tete(), "cernes": art_cernes(), "fond": art_fond_clair(),
             "feuillage": art_feuillage(), "emblem_ivoire": art_emblem_ivoire()}
 
@@ -435,6 +449,8 @@ h1,h2,h3{ letter-spacing:-.01em; }
   background:url("__ENTETE__") no-repeat right top / contain; pointer-events:none; }
 .m4-hero-in{ position:relative; z-index:1; display:flex; flex-direction:column; gap:.55rem; }
 .m4-brand{ font-family:'Fraunces', Georgia, serif; font-size:1.55rem; font-weight:700; letter-spacing:-.01em; line-height:1.05; }
+.m4-brand .m4-lg{ display:block; width:min(215px,62vw); height:54px; margin-left:-6px; font-size:0; color:transparent;
+  background:url("__LOGO__") no-repeat left center / contain; }
 .m4-brand small{ display:block; font-family:'Inter',system-ui,sans-serif; font-size:.74rem; font-weight:500;
   color:#B7E4C7; letter-spacing:0; margin-top:.25rem; }
 .m4-chip{ align-self:flex-start; font-size:.72rem; font-weight:600; padding:.34rem .7rem; border-radius:999px;
@@ -1788,7 +1804,7 @@ button[data-m4-busy]::before{ content:""; position:absolute; left:calc(50% - 6.3
 def ecran_connexion():
     a = arts()
     # un SEUL bloc de style, envoyé en premier : le fond sombre s'affiche d'emblée (pas de page claire puis sombre)
-    st.html(CSS.replace("__ENTETE__", a["entete"])
+    st.html(CSS.replace("__LOGO__", a["logo"]).replace("__ENTETE__", a["entete"])
             + CSS_CONNEXION.replace("__FEUILLAGE__", a["feuillage"]).replace("__EMBLEM__", a["emblem_ivoire"]))
     _chauffer_base()
     st.html(JS_CONNEXION, unsafe_allow_javascript=True)
@@ -2184,7 +2200,8 @@ def entete():
         puce = f'<span class="{classe}">Données du {sync:%d/%m/%Y à %H:%M}</span>'
     else:
         puce = '<span class="m4-chip old">Date de synchronisation inconnue</span>'
-    st.markdown(f'<div class="m4-hero"><div class="m4-hero-in"><div class="m4-brand">Mich4Track'
+    marque = ('<span class="m4-lg" role="img" aria-label="Mich4Track">Mich4Track</span>' if arts()["logo"] else "Mich4Track")
+    st.markdown(f'<div class="m4-hero"><div class="m4-hero-in"><div class="m4-brand">{marque}'
                 f'<small>Suivi forestier · consultation en lecture seule</small></div>'
                 f'<div class="m4-hero-row">{puce}{interrupteur_terrain()}</div></div></div>',
                 unsafe_allow_html=True)
@@ -3380,6 +3397,19 @@ def donnees_listing(etape: str, titre: list, essence: list, du, au, sites: list 
     return lignes
 
 
+def _logo_xlsx(ws, ancre: str, hauteur: int = 34) -> None:
+    """Logo Mich4Track en haut à droite d'une feuille Excel (ignoré si le fichier ou Pillow manquent)."""
+    try:
+        from openpyxl.drawing.image import Image as XlImage
+        chemin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_mich4track_clair.png")
+        if os.path.exists(chemin):
+            im = XlImage(chemin)
+            im.height, im.width = hauteur, int(hauteur * 520 / 131)
+            ws.add_image(im, ancre)
+    except Exception:
+        pass
+
+
 def listing_xlsx(etape: str, lignes: list[dict], periode: str, filtres: str, par: str = "") -> bytes:
     """Classeur Excel : une feuille par site, site rappelé dans l'en-tête, colonnes dans l'ordre demandé."""
     from openpyxl import Workbook
@@ -3408,6 +3438,7 @@ def listing_xlsx(etape: str, lignes: list[dict], periode: str, filtres: str, par
         ws = wb.create_sheet(nom)
         ws.sheet_view.showGridLines = False
         n = len(entetes)
+        _logo_xlsx(ws, get_column_letter(max(n - 1, 3)) + "1")
         ws["A1"] = f"Listing des {lib}"
         ws["A1"].font = Font(name="Calibri", size=15, bold=True, color=vert)
         ws["A2"] = f"Site : {site}"
@@ -3750,11 +3781,15 @@ def donnees_chantier(titre: str, debut, arret) -> dict:
             n, v = exploitation.get(e, (0, 0.0))
             exploitation[e] = (n + int(r["n_exp"]), v + float(r["v_exp"]))
     dest: dict[tuple, dict] = {}
+    par_site: dict[str, dict] = {}
     for r in evac:
         e = nom(r["e"])
         if r["avant"]:
             stock0[e] = stock0.get(e, 0.0) - float(r["v"])
             continue
+        ms = par_site.setdefault((r["site"] or "").strip().capitalize() or "Site non précisé", {})
+        n0, v0 = ms.get(e, (0, 0.0))
+        ms[e] = (n0 + int(r["n"]), v0 + float(r["v"]))
         s = r["s"]
         genre = "USINE" if "USINE" in s else "RUPTURE" if "RUPTURE" in s else "NEGOCE"
         m = dest.setdefault((genre, (r["site"] or "") if genre != "NEGOCE" else ""), {})
@@ -3775,12 +3810,50 @@ def donnees_chantier(titre: str, debut, arret) -> dict:
     nonnul = lambda m: {e: x for e, x in m.items() if abs(x[1]) > 0.0005}
     return {"titre": titre, "societe": "S.T.B.K", "exercice": str(arret.year), "debut": debut, "arret": arret,
             "carnets": carnets, "abattage": nonnul(ab), "preparation": nonnul(preparation), "exploitation": nonnul(exploitation), "evacuations": evacuations,
+            "evacuations_sites": [(k, nonnul(m)) for k, m in sorted(par_site.items()) if nonnul(m)],
             "stock_initial": stock0}
 
 
+SUFFIXE_PAO = "/MINFOF/SETAT/SG/DF/SDAFF/SAG"
+
+
+def _infos_pao(titre: str) -> dict:
+    """N° du PAO (table reference_titres, colonne permis + suffixe MINFOF), date du PAO si la colonne existe,
+    et potentiel par essence (table permis : tiges et volume)."""
+    out: dict = {"potentiel": {}}
+    try:
+        r = requete("SELECT TRIM(permis) AS p FROM reference_titres WHERE TRIM(titre) = %s AND TRIM(COALESCE(permis,'')) <> '' LIMIT 1", (titre,))
+        if r:
+            p = r[0]["p"]
+            out["pao_numero"] = p + SUFFIXE_PAO if p.upper().endswith("/PAO") else p   # PAO : suffixe MINFOF ; autre permis (ex. /CVC) : tel quel
+        x = requete('SELECT "date" AS d FROM reference_titres WHERE TRIM(titre) = %s AND "date" IS NOT NULL LIMIT 1', (titre,))
+        if x:
+            out["pao_date"] = x[0]["d"]
+    except Exception:
+        pass
+    try:
+        for r in requete("SELECT UPPER(TRIM(essence)) AS e, COALESCE(SUM(pied),0) AS n, COALESCE(SUM(volume),0) AS v, MAX(dme) AS dme "
+                         "FROM permis WHERE TRIM(titre) = %s AND TRIM(COALESCE(essence,'')) <> '' GROUP BY 1", (titre,)):
+            out["potentiel"][r["e"]] = {"code": "", "dme": r.get("dme") or "", "effectif": float(r["n"]), "volume": float(r["v"])}
+    except Exception:
+        pass
+    try:   # CODE MINFOF de chaque essence : table inventaire (celle du titre, à défaut toutes)
+        codes = {r["e"]: r["c"] for r in requete(
+            "SELECT UPPER(TRIM(essence)) AS e, MIN(NULLIF(TRIM(code_minfof), '')) AS c FROM inventaire GROUP BY 1")}
+        codes.update({r["e"]: r["c"] for r in requete(
+            "SELECT UPPER(TRIM(essence)) AS e, MIN(NULLIF(TRIM(code_minfof), '')) AS c FROM inventaire WHERE TRIM(titre) = %s GROUP BY 1", (titre,)) if r["c"]})
+        for e, x in out["potentiel"].items():
+            x["code"] = codes.get(e) or ""
+    except Exception:
+        pass
+    if isinstance(out.get("pao_date"), (datetime, date)):
+        out["pao_date"] = out["pao_date"].date() if isinstance(out["pao_date"], datetime) else out["pao_date"]
+    return out
+
+
 def rapport_fin_chantier():
-    st.markdown("Rapport d'activités **Word** d'un titre, sur le modèle du rapport de fin de chantier : documents DF10, "
-                "abattage, préparation, évacuations par destination et synthèse avec stocks.")
+    st.markdown("Rapport annuel d'exploitation **Word** d'un titre, sur le modèle STBK (RAP-EXP-UFA) : potentiel PAO, routes, parcs, "
+                "documents DF10, abattage, préparation, évacuation par site et synthèses.")
     try:
         titres = listes_filtres()[0]
     except Exception:
@@ -3824,7 +3897,56 @@ def rapport_fin_chantier():
                 + '</div>', unsafe_allow_html=True)
     st.caption(f"{len(d['carnets'])} feuillet(s) DF10 · {len(d['evacuations'])} destination(s) d'évacuation. "
                "Préparé = volume billonné (abandon compris) ; Exploité = hors abandon ; le stock part de l’exploité.")
-    octets = rapport_chantier.construire(d)
+    d["emetteur"] = st.session_state["utilisateur"].get("nom") or st.session_state["utilisateur"].get("id")
+    d.update(_infos_pao(titre))
+    with st.expander("Informations du modèle (PAO, routes, parcs, conclusion)", icon=":material/edit_note:"):
+        st.caption("Facultatif : ce qui reste vide apparaît en jaune « À compléter » dans le Word.")
+        ca, cb = st.columns(2)
+        d["ufa"] = ca.text_input("UFA / AAC", key=f"rc_ufa_{titre}", placeholder="UFA 10 005, AAC 6-1").strip() or None
+        cb.caption(f"Émetteur : **{d['emetteur']}** (compte connecté)")
+        ca, cb = st.columns(2)
+        d["pao_numero"] = ca.text_input("N° du PAO", value=d.get("pao_numero") or "", key=f"rc_pao_{titre}").strip() or None
+        d["pao_date"] = cb.text_input("Date du PAO", value=d.get("pao_date") or "", key=f"rc_paod_{titre}", placeholder="15 janvier 2026").strip() or None
+        ca, cb = st.columns(2)
+        km = ca.text_input("Longueur du réseau routier (km)", key=f"rc_km_{titre}").strip().replace(",", ".")
+        try:
+            d["route_km"] = float(km) if km else None
+        except ValueError:
+            d["route_km"] = None
+        carte = cb.file_uploader("Carte du réseau routier (image)", type=["png", "jpg", "jpeg"], key=f"rc_carte_{titre}")
+        d["route_carte"] = carte.getvalue() if carte else None
+        d["contributeurs"] = st.text_input("Contributeurs", key=f"rc_contrib_{titre}", placeholder="Service SIG").strip() or None
+        pot = st.text_area("Potentiel PAO — une ligne par essence : Essence;Code;DME/DMA;Effectif;Volume",
+                           key=f"rc_pot_{titre}", height=110, placeholder="AYOUS;1101;80;5200;82000")
+        structure = st.text_area("Structure diamétrique — Essence;Classe;Effectif (ex. AYOUS;80-90;900)",
+                                 key=f"rc_str_{titre}", height=110)
+        parcs = st.text_area("Parcs forêts — N° ;UTM X;UTM Y;Observation", key=f"rc_pf_{titre}", height=90)
+        d["conclusion"] = st.text_area("Conclusion (sinon texte automatique)", key=f"rc_concl_{titre}", height=90).strip() or None
+
+        def _lignes(txt):
+            return [[c.strip() for c in l.split(";")] for l in (txt or "").splitlines() if l.strip()]
+
+        def _num(x):
+            try:
+                return float(x.replace(" ", "").replace(",", "."))
+            except ValueError:
+                return None
+        if _lignes(pot):
+            d["potentiel"] = {}
+        d["potentiel"].update({l[0].upper(): {"code": l[1] if len(l) > 1 else "", "dme": l[2] if len(l) > 2 else "",
+                                         "effectif": _num(l[3]) if len(l) > 3 else None, "volume": _num(l[4]) if len(l) > 4 else None}
+                          for l in _lignes(pot) if l[0]})
+        st_d: dict = {}
+        for l in _lignes(structure):
+            if len(l) >= 3 and _num(l[2]) is not None:
+                st_d.setdefault(l[0].upper(), {})[l[1]] = _num(l[2])
+        d["structure"] = st_d
+        d["parcs"] = [tuple((l + ["", "", "", ""])[:4]) for l in _lignes(parcs)]
+    try:
+        octets = rapport_chantier.construire(d)
+    except FileNotFoundError as err:
+        st.error(str(err))
+        return
     nom = f"Rapport_{_slug(titre)}_{arret:%Y%m%d}.docx"
     st.download_button("Télécharger le rapport (Word)", octets, file_name=nom,
                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -7534,6 +7656,7 @@ def recap_xlsx(carnets: list[dict], titre: list, essence: list, cherche: str) ->
     ws.sheet_view.showGridLines = False
     for col, larg in zip("ABCD", (15, 24, 12, 17)):
         ws.column_dimensions[col].width = larg
+    _logo_xlsx(ws, "E1")
     ws["A1"] = "Récapitulatif de l'abattage par DF10"
     ws["A1"].font = Font(name="Calibri", size=15, bold=True, color=vert)
     filtres = [("Titre : " + ", ".join(titre)) if titre else "Tous les titres",
@@ -8187,7 +8310,7 @@ def main():
             st.html(JS_POSER_COOKIE.replace("__J__", jeton), unsafe_allow_javascript=True)
     if "_prefs_ok" not in st.session_state:
         charger_preferences(st.session_state["utilisateur"]["id"])
-    st.markdown(CSS.replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
+    st.markdown(CSS.replace("__LOGO__", arts()["logo"]).replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
                 + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + CSS_PERIODE + CSS_CHARGEMENT + CSS_SCANBOX + css_apparence() + CSS_PC, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
     try:
         n_alertes = sum(1 for a in charger_alertes([], []) if a["niveau"] == "rouge") if droits()["alertes"] else 0
