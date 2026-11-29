@@ -3913,7 +3913,7 @@ def rapport_fin_chantier():
                 + '</div>', unsafe_allow_html=True)
     st.caption(f"{len(d['carnets'])} feuillet(s) DF10 · {len(d['evacuations'])} destination(s) d'évacuation. "
                "Préparé = volume billonné (abandon compris) ; Exploité = hors abandon ; le stock part de l’exploité.")
-    d["emetteur"] = rapport_chantier.EMETTEUR_DEFAUT
+    d["emetteur"] = getattr(rapport_chantier, "EMETTEUR_DEFAUT", "Cellule Aménagement - STBK BATOURI")
     d.update(_infos_pao(titre))
     if hasattr(d.get("pao_date"), "year"):          # date de la base (AAAA-MM-JJ) -> « 12 Janvier 2026 »
         d["pao_date"] = rapport_chantier.date_longue(d["pao_date"])
@@ -3962,8 +3962,8 @@ def rapport_fin_chantier():
         d["parcs"] = [tuple((l + ["", "", "", ""])[:4]) for l in _lignes(parcs)]
     try:
         octets = rapport_chantier.construire(d)
-    except FileNotFoundError as err:
-        st.error(str(err))
+    except (FileNotFoundError, ValueError, KeyError) as err:
+        st.error(f"Rapport impossible : {err}")
         return
     nom = f"Rapport_{_slug(titre)}_{arret:%Y%m%d}.docx"
     st.download_button("Télécharger le rapport (Word)", octets, file_name=nom,
