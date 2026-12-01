@@ -1734,6 +1734,10 @@ def _chauffer_base() -> bool:
     """Réveille la base en ligne en arrière-plan pendant que l'utilisateur saisit ses identifiants."""
     import threading
 
+    if time.time() - st.session_state.get("_base_chauffee", 0) < 240:     # une seule fois par session (pas à chaque rerun)
+        return True
+    st.session_state["_base_chauffee"] = time.time()
+
     def go():
         try:
             connecter(essais=3, delai=12).close()
@@ -2192,7 +2196,7 @@ def interrupteur_terrain() -> str:
             f'<span style="opacity:.8">Terrain</span></a>{note}</div>')
 
 
-def entete():
+def entete(fusion: bool = False):
     sync = derniere_synchro()
     if sync:
         age_h = (datetime.now() - sync).total_seconds() / 3600
@@ -2201,7 +2205,7 @@ def entete():
     else:
         puce = '<span class="m4-chip old">Date de synchronisation inconnue</span>'
     marque = ('<span class="m4-lg" role="img" aria-label="Mich4Track">Mich4Track</span>' if arts()["logo"] else "Mich4Track")
-    st.markdown(f'<div class="m4-hero"><div class="m4-hero-in"><div class="m4-brand">{marque}'
+    st.markdown(f'<div class="m4-hero{" fus" if fusion else ""}"><div class="m4-hero-in"><div class="m4-brand">{marque}'
                 f'<small>Suivi forestier · consultation en lecture seule</small></div>'
                 f'<div class="m4-hero-row">{puce}{interrupteur_terrain()}</div></div></div>',
                 unsafe_allow_html=True)
@@ -2213,6 +2217,7 @@ def _effacer_tous_filtres():
             st.session_state[k] = []
 
 def filtres_actifs(titre: list, essence: list, sites: list | None = None):
+    return      # l'état des filtres est affiché par le bandeau (cartes allumées, compteur, Réinitialiser)
     puces = []
     if titre:
         puces.append(("Titre : " if len(titre) == 1 else "Titres : ") + ", ".join(titre))
@@ -7875,6 +7880,46 @@ def vue_carte(titre: list):
 
 
 # Affichage PC : mêmes pages, mise en page élargie à partir de 980 px de large (le téléphone reste inchangé)
+CSS_FILTRES = """<style>
+.m4-hero.fus{ border-radius:28px 28px 0 0 !important; margin-bottom:0 !important; box-shadow:none !important; padding-bottom:.9rem !important; }
+.st-key-m4_filtres{ margin-top:-1rem; position:relative; z-index:2; padding:.65rem .85rem .85rem !important; gap:.55rem !important;
+  border-radius:0 0 28px 28px; color:#E7F6EB;
+  background:linear-gradient(135deg,#102F21 0%,#1B4332 60%,#2A6049 100%);
+  border-top:1px solid rgba(247,243,232,.16); box-shadow:0 18px 38px rgba(18,53,36,.28); margin-bottom:.95rem; }
+.st-key-m4_filtres [data-testid="stHorizontalBlock"]{ gap:.5rem !important; flex-wrap:nowrap !important; }
+.st-key-m4_filtres [data-testid="stColumn"]{ min-width:0 !important; }
+.st-key-m4_filtres [data-testid="stElementContainer"]{ position:static !important; height:auto !important; margin:0 !important; width:100% !important; }
+.m4-fl-t{ display:flex; align-items:center; gap:.45rem; font-size:.66rem; font-weight:700; letter-spacing:.14em; color:#9AD3B0; }
+.m4-fl-t svg{ flex:none; }
+.m4-fl-n{ font-size:.66rem; letter-spacing:.04em; font-weight:700; padding:.14rem .55rem; border-radius:999px; background:rgba(247,243,232,.12); color:#CFE8D8; }
+.m4-fl-n.on{ background:#E8895C; color:#14281D; }
+.st-key-btn_filtres_raz{ display:flex; justify-content:flex-end; }
+.st-key-btn_filtres_raz button{ display:inline-flex !important; align-items:center; justify-content:flex-end; width:auto !important; min-width:2.5rem !important; min-height:2.2rem !important; height:auto !important; padding:.2rem .1rem !important; position:static !important; background:transparent !important;
+  border:0 !important; box-shadow:none !important; color:#CFE8D8 !important; font-size:.74rem !important; text-decoration:underline; }
+.st-key-btn_filtres_raz button p{ color:#CFE8D8 !important; font-size:.74rem !important; white-space:nowrap; }
+.st-key-btn_filtres_raz button, .st-key-btn_filtres_raz button div, .st-key-btn_filtres_raz button span, .st-key-btn_filtres_raz button p{ max-width:none !important; overflow:visible !important; }
+.st-key-btn_filtres_raz button{ min-width:6.2rem !important; }
+.st-key-btn_filtres_raz button:disabled{ opacity:.35 !important; }
+.st-key-m4_filtres [data-testid="stPopover"]{ position:static !important; width:100% !important; height:auto !important; top:auto !important; right:auto !important; }
+.st-key-m4_filtres [data-testid="stPopover"] button{ width:100% !important; height:auto !important; min-height:0 !important; padding:.5rem .7rem .55rem !important;
+  border-radius:14px !important; justify-content:flex-start !important; text-align:left; display:flex !important; flex-direction:column; align-items:flex-start !important; gap:.05rem !important;
+  background:rgba(247,243,232,.07) !important; border:1px solid rgba(247,243,232,.24) !important; color:#F7F3E8 !important;
+  box-shadow:none !important; -webkit-backdrop-filter:none; backdrop-filter:none; transition:background .15s, border-color .15s; }
+.st-key-m4_filtres [data-testid="stPopover"] button:hover{ background:rgba(247,243,232,.13) !important; }
+.st-key-pop_titre button::before{ content:"TITRE"; } .st-key-pop_site button::before{ content:"SITE"; } .st-key-pop_essence button::before{ content:"ESSENCE"; }
+.st-key-m4_filtres [data-testid="stPopover"] button::before{ display:block; font-size:.58rem; letter-spacing:.14em; font-weight:700; color:#9AD3B0; }
+.st-key-m4_filtres [data-testid="stPopover"] button p{ display:block !important; position:static !important; width:auto !important; height:auto !important; margin:0 !important;
+  font-size:.84rem !important; font-weight:600; color:#F7F3E8 !important; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+.st-key-m4_filtres [data-testid="stPopover"] button span{ color:#F7F3E8 !important; }
+.st-key-m4_filtres [data-testid="stPopover"] button svg{ display:none !important; }
+.st-key-m4_filtres [data-testid="stPopover"] button > div{ width:100%; justify-content:flex-start !important; }
+.st-key-m4_filtres [data-testid="stPopover"] button > div > div:last-child{ display:none !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"]{ background:#1B4332 !important; border-color:#1B4332 !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] p, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] span, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] div{ color:#F7F3E8 !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button{ border-radius:999px !important; }
+</style>
+"""
+
 CSS_PC = """<style>
 @media (min-width:980px){
   .block-container{ max-width:1180px !important; padding:1.4rem 2.2rem 4rem !important; }
@@ -8316,6 +8361,56 @@ def injecter_ergonomie_js():
     })();
     </script>''', height=0)
 
+_SVG_FILTRE = ('<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" '
+               'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18M6 12h12M10 19h4"/></svg>')
+
+
+def _resume_filtre(cle: str, vide: str) -> str:
+    v = [str(x) for x in (st.session_state.get(cle) or [])]
+    if not v:
+        return vide
+    return v[0] if len(v) == 1 else f"{v[0]} +{len(v) - 1}"
+
+
+def bandeau_filtres(zone_style) -> tuple[list, list]:
+    """Filtres titre / site / essence : trois cartes (une par filtre) dans le prolongement du bandeau, un panneau de puces
+    par carte, compteur « N actifs » et réinitialisation. Les valeurs restent dans st.session_state['ft' / 'fs' / 'fe']."""
+    try:
+        titres, essences = listes_filtres()
+    except Exception:
+        titres, essences = [], []
+    sites_dispo = liste_sites()
+    defs = [("titre", "ft", "TITRE", "Tous", titres)]
+    if sites_dispo:
+        defs.append(("site", "fs", "SITE", "Tous", sites_dispo + [SANS_SITE]))
+    defs.append(("essence", "fe", "ESSENCE", "Toutes", essences))
+    actifs = [c for _, c, _, _, _ in defs if st.session_state.get(c)]
+    # état visuel (carte allumée) : une règle par filtre actif, dans le conteneur système fixe
+    css = "".join(f".st-key-m4_filtres .st-key-pop_{nom} button{{ background:rgba(82,183,136,.26) !important; border-color:#52B788 !important; }}"
+                  f".st-key-m4_filtres .st-key-pop_{nom} button::before{{ color:#B7E4C7 !important; }}" for nom, c, _, _, _ in defs if st.session_state.get(c))
+    with zone_style:
+        st.html(f"<style>{css}</style>")
+    resultat = {}
+    with st.container(key="m4_filtres"):
+        c1, c2 = st.columns([1.6, 1], vertical_alignment="center")
+        n = len(actifs)
+        c1.markdown(f'<div class="m4-fl-t">{_SVG_FILTRE}<span>FILTRES</span>'
+                    f'<b class="m4-fl-n{" on" if n else ""}">{f"{n} actif" + ("s" if n > 1 else "") if n else "Aucun"}</b></div>',
+                    unsafe_allow_html=True)
+        c2.button("Réinitialiser", key="btn_filtres_raz", type="tertiary", on_click=_effacer_tous_filtres,
+                  disabled=not n)
+        cols = st.columns(len(defs))
+        for col, (nom, cle, lib, vide, options) in zip(cols, defs):
+            with col:
+                with st.popover(_resume_filtre(cle, vide), key=f"pop_{nom}", width="stretch"):
+                    st.markdown(f'<div class="m4-sec" style="margin:.1rem 0 .35rem">{lib}</div>', unsafe_allow_html=True)
+                    val = st.pills(lib.capitalize(), options, selection_mode="multi", key=cle, label_visibility="collapsed")
+                    if nom == "site":
+                        st.caption("Agit sur l'évacué, l'usiné et le stock du site. L'abattu, l'exploité et l'abandon ne dépendent pas du site.")
+                    resultat[nom] = list(val or [])
+    return resultat.get("titre", []), resultat.get("essence", [])
+
+
 def main():
     if "utilisateur" not in st.session_state and not restaurer_session():
         ecran_connexion()
@@ -8331,8 +8426,10 @@ def main():
             st.html(JS_POSER_COOKIE.replace("__J__", jeton), unsafe_allow_javascript=True)
     if "_prefs_ok" not in st.session_state:
         charger_preferences(st.session_state["utilisateur"]["id"])
-    st.markdown(CSS.replace("__LOGO__", arts()["logo"]).replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
-                + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + CSS_PERIODE + CSS_CHARGEMENT + CSS_SCANBOX + css_apparence() + CSS_PC, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
+    with zone_systeme:
+        st.markdown(CSS.replace("__LOGO__", arts()["logo"]).replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
+                    + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + CSS_PERIODE + CSS_CHARGEMENT + CSS_SCANBOX + css_apparence() + CSS_PC
+                    + CSS_FILTRES, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
     try:
         n_alertes = sum(1 for a in charger_alertes([], []) if a["niveau"] == "rouge") if droits()["alertes"] else 0
     except Exception:
@@ -8385,20 +8482,11 @@ def main():
                     oublier_session()
                     st.session_state.clear()
                     st.rerun()
-    injecter_ergonomie_js()
-    entete()
+    with zone_systeme:                 # scripts et feuilles de style : hors du flux de la page (aucun vide au-dessus du bandeau)
+        injecter_ergonomie_js()
+    entete(fusion=bool(d["filtres"]))
     if d["filtres"]:
-        with st.expander("Filtres : titre, site, essence"):
-            try:
-                titres, essences = listes_filtres()
-            except Exception:
-                titres, essences = [], []
-            titre = st.multiselect("Titre(s)", titres, key="ft", placeholder="Tous les titres")
-            sites_dispo = liste_sites()
-            if sites_dispo:
-                st.multiselect("Site(s)", sites_dispo + [SANS_SITE], key="fs", placeholder="Tous les sites",
-                               help="Agit sur l'évacué, l'usiné et le stock du site (indicateurs du haut et bilan). L'abattu, l'exploité et l'abandon ne dépendent pas du site.")
-            essence = st.multiselect("Essence(s)", essences, key="fe", placeholder="Toutes les essences")
+        titre, essence = bandeau_filtres(zone_systeme)
     seuil = st.session_state.get("seuil", 10) / 100.0
 
     noms = d["onglets"]
