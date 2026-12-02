@@ -1283,6 +1283,8 @@ def est_admin() -> bool:
 # ---------------------------------------------------------------------------
 # Rôles : ce que chaque profil voit
 # ---------------------------------------------------------------------------
+ICONES_ONGLETS = {"Aperçu": ":material/grid_view:", "Abattage": ":material/forest:", "Carte": ":material/location_on:",
+                  "Rapports": ":material/bar_chart:", "Rechercher": ":material/search:", "Chargement": ":material/local_shipping:"}
 TOUS_ONGLETS = ["Aperçu", "Abattage", "Carte", "Rapports", "Rechercher", "Chargement"]
 DROITS = {
     "chantier":    {"onglets": ["Aperçu", "Abattage", "Carte", "Rapports", "Rechercher"], "alertes": True,  "partage": True,  "filtres": True},
@@ -1477,6 +1479,7 @@ def enregistrer_preferences():
 
 CSS_SOMBRE = """
 :root{
+  --pill-bg:#52B788; --pill-fg:#0B1D14;
   --bg:#0E1913; --surface:#16251D; --alt:#122019; --border:#2B4236; --text:#E8F0EA;
   --muted:#9FB8A8; --accent:#74C69D; --accent2:#52B788; --soft:#1E3228; --wood:#D9B48F; --sand:#3A2D1B;
   color-scheme:dark;
@@ -2135,6 +2138,21 @@ def trouver_par_sequence(jetons: list[str]):
 # ---------------------------------------------------------------------------
 # Affichage — briques communes
 # ---------------------------------------------------------------------------
+CAMION_M3_MIN, CAMION_M3_MAX = 30.0, 35.0
+
+
+def tuile_camions(volume: float) -> str:
+    """Tuile « chargements estimés » : un camion transporte environ 30 à 35 m³ (fourchette = volume / 35 à volume / 30)."""
+    v = float(volume or 0)
+    if v <= 0:
+        return ""
+    bas, haut = math.ceil(v / CAMION_M3_MAX), math.ceil(v / CAMION_M3_MIN)
+    val = str(bas) if bas == haut else f"{bas} – {haut}"
+    return ('<div class="m4-kpis" style="grid-template-columns:1fr;margin-top:-.4rem">'
+            + kpi("Chargements estimés", val, "camions", "#C8693B",
+                  sous=f"à {CAMION_M3_MIN:.0f} – {CAMION_M3_MAX:.0f} m³ par camion · {fr(v / ((CAMION_M3_MIN + CAMION_M3_MAX) / 2), 0)} en moyenne") + '</div>')
+
+
 def kpi(label, valeur, unite="m³", couleur="#2D6A4F", sous=""):
     s = f'<div class="s">{e(sous)}</div>' if sous else ""
     return (f'<div class="m4-kpi" style="--c:{couleur}"><div class="l">{e(label)}</div>'
@@ -3158,11 +3176,11 @@ def vue_apercu(df: pd.DataFrame, ev: pd.DataFrame, titre: list, essence: list):
 
 # ----- Récap : Mois ▸ Titre ▸ Essence (billes, volume) pour chaque étape --------------------------------
 MOIS_LIB = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"]
-ETAPES_RECAP = ["Abattu", "Exploité", "Billonné", "Évacué", "Exporté", "Usiné"]
+ETAPES_RECAP = ["Abattu", "Préparé", "Exploité", "Évacué", "Exporté", "Usiné"]
 AIDE_RECAP = {
     "Abattu": "Arbres abattus (pieds), classés par date d'abattage.",
     "Exploité": "Billes billonnées hors abandon, classées par date de billonnage.",
-    "Billonné": "Toutes les billes billonnées (abandon compris), classées par date de billonnage.",
+    "Préparé": "Toutes les billes billonnées (abandon compris), classées par date de billonnage.",
     "Évacué": "Billes évacuées (Parc de rupture, négoce, Parc usine), classées par date d'évacuation.",
     "Exporté": "Billes en négoce, classées par date d'évacuation.",
     "Usiné": "Billes passées au Parc usine, classées par date d'usinage (table Production).",
@@ -3271,7 +3289,7 @@ def _cond_recap(etape: str, titre: list, essence: list, du, au, sites: list | No
     """Source SQL, alias, expression de date, conditions et paramètres de l'étape (partagé par le récap et les listings)."""
     if etape == "Abattu":
         src, al, date, cond = "abattage a", "a", "a.date", []
-    elif etape in ("Exploité", "Billonné"):
+    elif etape in ("Exploité", "Préparé"):
         src, al, date = "billonnage b", "b", "b.date_billonnage"
         cond = [NON_ABANDON] if etape == "Exploité" else []
     elif etape in ("Évacué", "Exporté"):
@@ -6618,7 +6636,7 @@ def vue_chargement_foret():
             vol = sum(float(b["volume"]) for b in tout)
             st.markdown('<div class="m4-sec">Stock Parc Forêt</div><div class="m4-kpis">'
                         + kpi("Billes", str(len(tout)), "", "#2D6A4F", sous=f"sur {len(dispo_t)} au parc")
-                        + kpi("Volume", fr(vol), "m³", "#52B788") + '</div>', unsafe_allow_html=True)
+                        + kpi("Volume", fr(vol), "m³", "#52B788") + '</div>' + tuile_camions(vol), unsafe_allow_html=True)
             par_ess = {}
             for b in tout:
                 n_, v_ = par_ess.get(b["essence"] or "—", (0, 0.0))
@@ -6654,7 +6672,7 @@ def vue_chargement_foret():
         total = sum(float(b["volume"]) for b in billes)
         st.markdown('<div class="m4-sec">Liste du chargement — vérifiez</div>', unsafe_allow_html=True)
         st.markdown('<div class="m4-kpis">' + kpi("Billes", str(len(billes)), "", "#2D6A4F", sous=f"{len({b['titre'] for b in billes})} titre(s)")
-                    + kpi("Volume", fr(total), "m³", "#52B788") + '</div>', unsafe_allow_html=True)
+                    + kpi("Volume", fr(total), "m³", "#52B788") + '</div>' + tuile_camions(total), unsafe_allow_html=True)
         dfs = pd.DataFrame([{"Essence": b["essence"] or "—", "Code barre": b["code_barre"] or "", "Séquence": b["sequence"] or "",
                              "DF10": b["df10"], "DGB": chargement._dim(b["dgb"]), "DPB": chargement._dim(b["dpb"]),
                              "Long.": "" if b["longueur"] is None else fr(b["longueur"], 2), "m³": float(b["volume"]),
@@ -7899,6 +7917,7 @@ CSS_FILTRES = """<style>
 .st-key-btn_filtres_raz button p{ color:#CFE8D8 !important; font-size:.74rem !important; white-space:nowrap; }
 .st-key-btn_filtres_raz button, .st-key-btn_filtres_raz button div, .st-key-btn_filtres_raz button span, .st-key-btn_filtres_raz button p{ max-width:none !important; overflow:visible !important; }
 .st-key-btn_filtres_raz button{ min-width:6.2rem !important; }
+.st-key-m4_filtres .st-key-btn_filtres_raz button, .st-key-m4_filtres .st-key-btn_filtres_raz button:hover, .st-key-m4_filtres .st-key-btn_filtres_raz button:active{ background:transparent !important; background-image:none !important; border:0 !important; box-shadow:none !important; filter:none !important; border-radius:8px !important; }
 .st-key-btn_filtres_raz button:disabled{ opacity:.35 !important; }
 .st-key-m4_filtres [data-testid="stPopover"]{ position:static !important; width:100% !important; height:auto !important; top:auto !important; right:auto !important; }
 .st-key-m4_filtres [data-testid="stPopover"] button{ width:100% !important; height:auto !important; min-height:0 !important; padding:.5rem .7rem .55rem !important;
@@ -7914,11 +7933,38 @@ CSS_FILTRES = """<style>
 .st-key-m4_filtres [data-testid="stPopover"] button svg{ display:none !important; }
 .st-key-m4_filtres [data-testid="stPopover"] button > div{ width:100%; justify-content:flex-start !important; }
 .st-key-m4_filtres [data-testid="stPopover"] button > div > div:last-child{ display:none !important; }
-[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"]{ background:#1B4332 !important; border-color:#1B4332 !important; }
-[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] p, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] span, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] div{ color:#F7F3E8 !important; }
-[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button{ border-radius:999px !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button{ border-radius:999px !important; background:var(--soft) !important; border:1px solid var(--border) !important; box-shadow:none !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button p, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button span, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button div{ color:var(--text) !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"]{ background:var(--pill-bg,#1B4332) !important; border-color:var(--pill-bg,#1B4332) !important; }
+[data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] p, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] span, [data-testid="stPopoverBody"] [data-testid="stButtonGroup"] button[aria-pressed="true"] div{ color:var(--pill-fg,#F7F3E8) !important; font-weight:700; }
 </style>
 """
+
+CSS_DOCK = """<style>
+div[data-testid="stTabs"] [role="tablist"] [role="tab"] span[role="img"]{ font-size:1.3rem !important; line-height:1; flex:none; }
+div[data-testid="stTabs"] [role="tablist"] [role="tab"] [data-testid="stMarkdownContainer"] p{ display:flex; align-items:center; gap:.4rem; }
+@media (max-width:979px){
+  .block-container{ padding-bottom:7.5rem !important; }
+  .st-key-alima_fab{ bottom:calc(92px + env(safe-area-inset-bottom)) !important; }
+  div[data-testid="stTabs"] [role="tablist"]{ position:fixed !important; left:16px; right:16px; bottom:calc(18px + env(safe-area-inset-bottom)); top:auto; z-index:999;
+    height:64px; box-sizing:border-box; padding:6px !important; gap:2px !important; overflow:visible !important; margin:0 !important; width:auto !important;
+    border-radius:26px; background:color-mix(in srgb, var(--surface) 86%, transparent) !important;
+    -webkit-backdrop-filter:blur(18px) saturate(1.4); backdrop-filter:blur(18px) saturate(1.4);
+    border:1px solid color-mix(in srgb, var(--border) 70%, transparent) !important; box-shadow:0 18px 40px rgba(10,28,19,.26), 0 2px 6px rgba(10,28,19,.1) !important; }
+  [data-testid="stTabs"] [role="tablist"] button[data-testid="stTabScrollButton"], [data-testid="stTabs"] [data-baseweb="tab-border"]{ display:none !important; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"]{ flex:1 1 0 !important; min-width:0 !important; height:50px !important; border-radius:20px !important; padding:0 !important;
+    justify-content:center; transition:flex-grow .25s ease, background .2s; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"] p{ font-size:0 !important; gap:0 !important; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"] [data-testid="stMarkdownContainer"]{ display:flex; justify-content:center; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"][aria-selected="true"]{ flex:0 0 auto !important; padding:0 15px 0 13px !important;
+    background:linear-gradient(135deg,#2D6A4F,#40916C) !important; box-shadow:0 8px 18px rgba(27,67,50,.32) !important; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"][aria-selected="true"] p{ font-size:.8rem !important; font-weight:700 !important; color:#F7F3E8 !important; gap:.45rem !important; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"][aria-selected="true"] span[role="img"]{ color:#F7F3E8 !important; }
+  div[data-testid="stTabs"] [role="tablist"] [role="tab"][aria-selected="false"] span[role="img"]{ color:var(--muted) !important; }
+}
+</style>
+"""
+
 
 CSS_PC = """<style>
 @media (min-width:980px){
@@ -8097,9 +8143,6 @@ JS_VIVANT = r"""<script>
   let dernier = window.scrollY || 0;
   function defile(){
     const y = window.scrollY || document.documentElement.scrollTop || 0;
-    const haut = document.querySelector('div[data-testid="stTabs"] > div:first-child');
-    if (haut && window.innerWidth < 980) haut.classList.toggle('m4-range', y > dernier + 6 && y > 140);
-    if (y < dernier - 6 || y < 140) haut && haut.classList.remove('m4-range');
     document.querySelectorAll('.m4-hero').forEach(h => h.style.setProperty('--py', Math.min(y, 260) * .22 + 'px'));
     dernier = y;
   }
@@ -8429,7 +8472,7 @@ def main():
     with zone_systeme:
         st.markdown(CSS.replace("__LOGO__", arts()["logo"]).replace("__ENTETE__", arts()["entete"]) + CSS_FOND.replace("__FOND__", url_fond())
                     + CSS_MODERNE + CSS_VIVANT + CSS_BOUTONS + CSS_TABLEAUX + CSS_RESULTATS + CSS_PERIODE + CSS_CHARGEMENT + CSS_SCANBOX + css_apparence() + CSS_PC
-                    + CSS_FILTRES, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
+                    + CSS_FILTRES + CSS_DOCK, unsafe_allow_html=True)      # thème et fond d'abord : le reste s'affiche déjà habillé
     try:
         n_alertes = sum(1 for a in charger_alertes([], []) if a["niveau"] == "rouge") if droits()["alertes"] else 0
     except Exception:
@@ -8490,7 +8533,7 @@ def main():
     seuil = st.session_state.get("seuil", 10) / 100.0
 
     noms = d["onglets"]
-    zones = dict(zip(noms, st.tabs(noms)))   # même nombre d'éléments avant ce point à chaque tour : les onglets gardent leur place
+    zones = dict(zip(noms, st.tabs([f"{ICONES_ONGLETS.get(n, ':material/circle:')} {n}" for n in noms])))   # même nombre d'éléments avant ce point à chaque tour : les onglets gardent leur place
     try:
         if "Aperçu" in zones or "Rapports" in zones:
             donnees = filtrer(charger_donnees(), titre, essence)
@@ -8519,6 +8562,7 @@ def main():
         if "Chargement" in zones:
             with zones["Chargement"]:
                 vue_chargement()
+        alima_mobile.PASSERELLE.update({"cond_recap": _cond_recap, "q": q, "contrat_txt": _contrat_txt})   # mêmes règles que l'onglet Rapports
         alima_mobile.bouton_alima(requete, listes_filtres, carte_html)   # bouton flottant ALIMA : tous les rôles
     except psycopg2.errors.InsufficientPrivilege as exc:
         journal.exception("Droits insuffisants sur la base")
